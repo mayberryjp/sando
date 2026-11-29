@@ -10,7 +10,6 @@ from src.database.configuration import get_local_network_cidrs
 from src.database.core import connect_to_db, disconnect_from_db
 from src.utils.locallogging import log_error, log_info, log_warn
 
-
 _STALE_IGNORELIST_CTE = """
     WITH RECURSIVE split_tags(last_seen, tag, rest) AS (
         SELECT last_seen, '', tags || ';'
@@ -269,7 +268,8 @@ def get_stale_ignorelist_entries():
         _attach_flow_history(conn)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
-            _STALE_IGNORELIST_CTE + """
+            _STALE_IGNORELIST_CTE
+            + """
             SELECT i.ignorelist_id, i.ignorelist_src_ip AS src_ip,
                    i.ignorelist_dst_ip AS dst_ip, i.ignorelist_dst_port AS dst_port,
                    i.ignorelist_protocol AS protocol,
@@ -301,7 +301,8 @@ def delete_stale_ignorelist_entries():
         _attach_flow_history(conn)
         cursor = conn.cursor()
         cursor.execute(
-            _STALE_IGNORELIST_CTE + """
+            _STALE_IGNORELIST_CTE
+            + """
             DELETE FROM ignorelist
             WHERE ignorelist_id IN (SELECT ignorelist_id FROM stale_entries)
             """

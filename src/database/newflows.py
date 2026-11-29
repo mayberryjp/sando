@@ -49,7 +49,9 @@ def get_new_flows(clear=False):
         try:
             cursor.execute("SELECT * FROM newflows")
             rows = cursor.fetchall()
-            cutoff = (int(time.time()) // 3600 - CONST_SYNTHETICS_RETENTION_HOURS + 1) * 3600
+            cutoff = (
+                int(time.time()) // 3600 - CONST_SYNTHETICS_RETENTION_HOURS + 1
+            ) * 3600
             cursor.execute(
                 "SELECT probe_id, record FROM synthetic_newflows WHERE sent_hour >= ?",
                 (cutoff,),
@@ -102,14 +104,34 @@ def update_new_flows(records):
             conn.executemany(
                 "INSERT OR IGNORE INTO synthetic_newflows(probe_id, sent_hour, record) VALUES (?, ?, ?)",
                 [
-                    (r["_synthetic_probe"][0], r["_synthetic_probe"][1], json.dumps([
-                        r["src_ip"], r["dst_ip"], r["src_port"], r["dst_port"],
-                        r["protocol"], r["packets"], r["bytes"],
-                        r.get("flow_start") or datetime.fromtimestamp(r["start_time"]).strftime("%Y-%m-%d %H:%M:%S"),
-                        r.get("flow_end") or datetime.fromtimestamp(r["end_time"]).strftime("%Y-%m-%d %H:%M:%S"),
-                        datetime.fromtimestamp(r["last_seen"]).strftime("%Y-%m-%d %H:%M:%S"),
-                        1, r["tags"],
-                    ]))
+                    (
+                        r["_synthetic_probe"][0],
+                        r["_synthetic_probe"][1],
+                        json.dumps(
+                            [
+                                r["src_ip"],
+                                r["dst_ip"],
+                                r["src_port"],
+                                r["dst_port"],
+                                r["protocol"],
+                                r["packets"],
+                                r["bytes"],
+                                r.get("flow_start")
+                                or datetime.fromtimestamp(r["start_time"]).strftime(
+                                    "%Y-%m-%d %H:%M:%S"
+                                ),
+                                r.get("flow_end")
+                                or datetime.fromtimestamp(r["end_time"]).strftime(
+                                    "%Y-%m-%d %H:%M:%S"
+                                ),
+                                datetime.fromtimestamp(r["last_seen"]).strftime(
+                                    "%Y-%m-%d %H:%M:%S"
+                                ),
+                                1,
+                                r["tags"],
+                            ]
+                        ),
+                    )
                     for r in synthetic
                 ],
             )
@@ -136,9 +158,17 @@ def update_new_flows(records):
                         r["protocol"],
                         r["packets"],
                         r["bytes"],
-                        r.get("flow_start") or datetime.fromtimestamp(r["start_time"]).strftime("%Y-%m-%d %H:%M:%S"),
-                        r.get("flow_end") or datetime.fromtimestamp(r["end_time"]).strftime("%Y-%m-%d %H:%M:%S"),
-                        datetime.fromtimestamp(r["last_seen"]).strftime("%Y-%m-%d %H:%M:%S"),
+                        r.get("flow_start")
+                        or datetime.fromtimestamp(r["start_time"]).strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        ),
+                        r.get("flow_end")
+                        or datetime.fromtimestamp(r["end_time"]).strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        ),
+                        datetime.fromtimestamp(r["last_seen"]).strftime(
+                            "%Y-%m-%d %H:%M:%S"
+                        ),
                         r["tags"],
                     )
                     for r in records
@@ -154,6 +184,8 @@ def delete_synthetic_flow(probe_id):
         raise sqlite3.OperationalError("Newflows database is not ready")
     try:
         with conn:
-            conn.execute("DELETE FROM synthetic_newflows WHERE probe_id = ?", (probe_id,))
+            conn.execute(
+                "DELETE FROM synthetic_newflows WHERE probe_id = ?", (probe_id,)
+            )
     finally:
         disconnect_from_db(conn)

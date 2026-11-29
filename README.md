@@ -474,6 +474,19 @@ errors) leave probes unacknowledged and queued for retry; completing all enabled
 flow stages is required for acknowledgement. Disabling detection processing
 therefore leaves sends outstanding.
 
+Collector batches snapshot the received queue so new arrivals do not indefinitely
+delay persistence. Transient identification, tagging, or flow-write errors retain
+the batch in memory for retry, including its decoded packets and original receipt
+times. CSV and counter updates happen after flow persistence and cannot cause a
+committed batch to be replayed. Unpersisted batches do not survive a collector
+process restart, and malformed packets remain rejected rather than retried
+individually.
+
+Real-flow detector failures are logged without preventing synthetic processing.
+Geolocation and reputation data are loaded once per synthetic processing run and
+shared across its probes; the next run reloads them. Failed synthetic detections
+still remain pending for retry.
+
 Offline-host, bandwidth-anomaly and dead-connection detections run only against
 normal real history; probes **do not certify historical/stateful detection
 coverage**. A one-flow probe verifies stage execution, not every rule branch or

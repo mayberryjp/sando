@@ -42,8 +42,8 @@ def tag_ignorelist(record, ignorelist_entries):
             ignorelist_dst_port in (record["src_port"], record["dst_port"])
             or ignorelist_dst_port == "*"
         )
-        protocol_match = (int(ignorelist_protocol) == record["protocol"]) or (
-            ignorelist_protocol == "*"
+        protocol_match = ignorelist_protocol == "*" or (
+            int(ignorelist_protocol) == record["protocol"]
         )
 
         if src_match and dst_match and port_match and protocol_match:

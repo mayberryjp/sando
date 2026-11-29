@@ -5,14 +5,17 @@ import time
 from queue import Queue
 
 from src.const import CONST_COLLECTOR_LISTEN_ADDRESS, CONST_COLLECTOR_LISTEN_PORT
-from src.utils.flow_collector import run_flow_collector, write_new_flow_to_csv as write_new_flow_to_csv  # noqa: F401 - compatibility re-export
+from src.utils.flow_collector import run_flow_collector
+from src.utils.flow_collector import write_new_flow_to_csv as _write_new_flow_to_csv
+
+write_new_flow_to_csv = _write_new_flow_to_csv
 
 COLLECTOR_LISTEN_ADDRESS = os.getenv(
     "COLLECTOR_LISTEN_ADDRESS", CONST_COLLECTOR_LISTEN_ADDRESS
 )
-COLLECTOR_LISTEN_PORT = int(os.getenv(
-    "COLLECTOR_LISTEN_PORT", CONST_COLLECTOR_LISTEN_PORT
-))
+COLLECTOR_LISTEN_PORT = int(
+    os.getenv("COLLECTOR_LISTEN_PORT", CONST_COLLECTOR_LISTEN_PORT)
+)
 netflow_queue = Queue()
 
 
@@ -21,7 +24,7 @@ def parse_netflow_v5_header(data):
 
 
 def parse_netflow_v5_record(data, offset, unix_secs, uptime):
-    fields = struct.unpack("!IIIHHIIIIHHBBBBHHBBH", data[offset:offset + 48])
+    fields = struct.unpack("!IIIHHIIIIHHBBBBHHBBH", data[offset : offset + 48])
     current_time = int(time.time())
     return {
         "src_ip": socket.inet_ntoa(struct.pack("!I", fields[0])),
@@ -69,6 +72,10 @@ def parse_netflow_v5_packet(data, addr, received_at=None):
 
 def handle_netflow_v5():
     run_flow_collector(
-        COLLECTOR_LISTEN_ADDRESS, COLLECTOR_LISTEN_PORT,
-        parse_netflow_v5_packet, "NetFlow v5", "netflow", netflow_queue,
+        COLLECTOR_LISTEN_ADDRESS,
+        COLLECTOR_LISTEN_PORT,
+        parse_netflow_v5_packet,
+        "NetFlow v5",
+        "netflow",
+        netflow_queue,
     )

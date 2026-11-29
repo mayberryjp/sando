@@ -36,8 +36,9 @@ from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.synthetic_context import synthetic_execution
 
 
-def run_detectors(rows, config_dict, synthetic=False):
+def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
     """One stage runner for real and isolated synthetic execution."""
+
     def enabled(key):
         return int(config_dict.get(key, 0)) > 0
 
@@ -47,8 +48,15 @@ def run_detectors(rows, config_dict, synthetic=False):
         if enabled("BandwidthAnomalyDetection"):
             detect_bandwidth_anomaly(config_dict)
 
-    geolocation_data = load_geolocation_data() if enabled("GeolocationFlowsDetection") else None
-    reputation_data = load_reputation_data() if enabled("ReputationListDetection") else None
+    enrichment = {} if enrichment is None else enrichment
+    for key, loader in (
+        ("GeolocationFlowsDetection", load_geolocation_data),
+        ("ReputationListDetection", load_reputation_data),
+    ):
+        if enabled(key) and key not in enrichment:
+            enrichment[key] = loader()
+    geolocation_data = enrichment.get("GeolocationFlowsDetection")
+    reputation_data = enrichment.get("ReputationListDetection")
     if synthetic and (geolocation_data is False or reputation_data is False):
         raise RuntimeError("Detection enrichment loading failed")
     if enabled("NewHostsDetection"):
@@ -129,16 +137,30 @@ def process_data():
             ):
                 if int(config_dict.get(key, 0)) > 0:
                     detector(config_dict)
-    except sqlite3.Error as exc:
-        log_error(logger, f"[ERROR] Error reading from src.database: {exc}")
-        return
+    except (
+        sqlite3.Error,
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        RuntimeError,
+        ArithmeticError,
+        AttributeError,
+    ) as exc:
+        log_error(
+            logger,
+            f"[ERROR] Real-flow processing failed; continuing synthetic probes: {exc}",
+        )
+    enrichment = {}
     for row in synthetic_rows:
         try:
             with synthetic_execution():
-                run_detectors([row], config_dict, synthetic=True)
+                run_detectors([row], config_dict, synthetic=True, enrichment=enrichment)
             complete_probe(row.probe_id)
             delete_synthetic_flow(row.probe_id)
         except Exception as exc:
             # Leave the transient row for retry; a swallowed detector error also fails the context.
-            log_warn(logger, f"[WARN] Synthetic detection failed for {row.probe_id}: {exc}")
+            log_warn(
+                logger, f"[WARN] Synthetic detection failed for {row.probe_id}: {exc}"
+            )
     log_info(logger, "[INFO] Processing finished.")

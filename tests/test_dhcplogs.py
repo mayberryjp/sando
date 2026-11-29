@@ -67,22 +67,28 @@ class DHCPLogTests(unittest.TestCase):
         def receive(_size):
             self.server.running = False
             return data, ("0.0.0.0", 68)
+
         self.server.sock.recvfrom.side_effect = receive
         self.server.serve_forever()
 
     def api_get(self, query=""):
         statuses = []
-        body = b"".join(self.app({
-            "REQUEST_METHOD": "GET",
-            "PATH_INFO": "/api/dhcp/logs",
-            "QUERY_STRING": query,
-            "SERVER_NAME": "localhost",
-            "SERVER_PORT": "80",
-            "SERVER_PROTOCOL": "HTTP/1.1",
-            "wsgi.url_scheme": "http",
-            "wsgi.input": BytesIO(),
-            "wsgi.errors": BytesIO(),
-        }, lambda status, headers, exc_info=None: statuses.append(status)))
+        body = b"".join(
+            self.app(
+                {
+                    "REQUEST_METHOD": "GET",
+                    "PATH_INFO": "/api/dhcp/logs",
+                    "QUERY_STRING": query,
+                    "SERVER_NAME": "localhost",
+                    "SERVER_PORT": "80",
+                    "SERVER_PROTOCOL": "HTTP/1.1",
+                    "wsgi.url_scheme": "http",
+                    "wsgi.input": BytesIO(),
+                    "wsgi.errors": BytesIO(),
+                },
+                lambda status, headers, exc_info=None: statuses.append(status),
+            )
+        )
         return int(statuses[0].split()[0]), json.loads(body)
 
     def test_discover_and_request_log_received_and_sent_details(self):
@@ -94,14 +100,28 @@ class DHCPLogTests(unittest.TestCase):
         self.assertEqual(body["total"], 4)
         self.assertEqual(
             [(row["event"], row["dhcp_message"]) for row in reversed(logs)],
-            [("request_received", "Discover"), ("reply_sent", "Offer"),
-             ("request_received", "Request"), ("reply_sent", "ACK")],
+            [
+                ("request_received", "Discover"),
+                ("reply_sent", "Offer"),
+                ("request_received", "Request"),
+                ("reply_sent", "ACK"),
+            ],
         )
         ack = logs[0]
         self.assertEqual(
             set(ack),
-            {"id", "timestamp", "interface", "event", "dhcp_message", "peer",
-             "transaction_id", "client_mac", "reason", "details"},
+            {
+                "id",
+                "timestamp",
+                "interface",
+                "event",
+                "dhcp_message",
+                "peer",
+                "transaction_id",
+                "client_mac",
+                "reason",
+                "details",
+            },
         )
         self.assertEqual(ack["interface"], "VLAN30")
         self.assertEqual(ack["peer"], "192.168.30.1:67")
@@ -124,10 +144,14 @@ class DHCPLogTests(unittest.TestCase):
         self.assertEqual(nak["event"], "reply_sent")
         self.assertEqual(nak["dhcp_message"], "NAK")
         self.assertEqual(nak["reason"], "Unregistered MAC")
-        with patch("src.processes.dhcpserver.get_config_settings",
-                   return_value={"DhcpPassiveMonitoring": "1"}):
+        with patch(
+            "src.processes.dhcpserver.get_config_settings",
+            return_value={"DhcpPassiveMonitoring": "1"},
+        ):
             self.process_packet(self.packet_bytes())
-        self.assertEqual(get_dhcp_logs()["logs"][0]["reason"], "Passive monitoring enabled")
+        self.assertEqual(
+            get_dhcp_logs()["logs"][0]["reason"], "Passive monitoring enabled"
+        )
 
     def test_malformed_packets_log_error_without_reply(self):
         valid = self.packet_bytes()
@@ -177,13 +201,20 @@ class DHCPLogTests(unittest.TestCase):
         now = time.time()
         with patch("src.database.dhcplogs.time.time", return_value=now):
             for i in range(3):
-                insert_dhcp_log("request_received", client_mac="98:17:3c:a6:86:28",
-                                transaction_id="00abcdef", interface="VLAN30",
-                                details={"sequence": i})
-            self.conn.execute("UPDATE dhcplogs SET timestamp = ? WHERE id = 1",
-                              (now - 7 * 86400 - 1,))
+                insert_dhcp_log(
+                    "request_received",
+                    client_mac="98:17:3c:a6:86:28",
+                    transaction_id="00abcdef",
+                    interface="VLAN30",
+                    details={"sequence": i},
+                )
+            self.conn.execute(
+                "UPDATE dhcplogs SET timestamp = ? WHERE id = 1", (now - 7 * 86400 - 1,)
+            )
             insert_dhcp_log("worker_started")
-            self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM dhcplogs").fetchone()[0], 3)
+            self.assertEqual(
+                self.conn.execute("SELECT COUNT(*) FROM dhcplogs").fetchone()[0], 3
+            )
             status, body = self.api_get(
                 "client_mac=98:17:3c:a6:86:28&transaction_id=00ABCDEF"
                 "&event=request_received&interface=VLAN30&limit=1&offset=1"
@@ -203,9 +234,15 @@ class DHCPLogTests(unittest.TestCase):
 
     def test_invalid_queries_and_database_errors(self):
         for query in (
-            "limit=-1", "offset=abc", "limit=", "limit=1.5",
-            "offset=9223372036854775808", "client_mac=bad",
-            "transaction_id=bad", "event=", "interface=",
+            "limit=-1",
+            "offset=abc",
+            "limit=",
+            "limit=1.5",
+            "offset=9223372036854775808",
+            "client_mac=bad",
+            "transaction_id=bad",
+            "event=",
+            "interface=",
         ):
             with self.subTest(query=query), patch(
                 "src.routers.dhcplogs.get_dhcp_logs"

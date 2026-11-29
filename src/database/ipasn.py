@@ -6,7 +6,10 @@ import time
 from src.database.core import connect_to_db, disconnect_from_db, run_timed_query
 from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.network import (
-    decode_ip_number, encode_ip_number, encode_network_range, ip_to_int,
+    decode_ip_number,
+    encode_ip_number,
+    encode_network_range,
+    ip_to_int,
 )
 
 
@@ -49,7 +52,9 @@ def get_asn_for_ip(ip_address):
         rows, _ = run_timed_query(
             cursor,
             query,
-            params=(encode_ip_number(ip_int, ipaddress.ip_address(ip_address).version),),
+            params=(
+                encode_ip_number(ip_int, ipaddress.ip_address(ip_address).version),
+            ),
             description="get_asn_for_ip",
             fetch_all=True,
         )
@@ -185,7 +190,9 @@ def insert_asn_records_batch(records, batch_size=1000):
 
         for record in records:
             network, start, end, mask, asn, isp = record
-            current_batch.append((*encode_network_range(network, start, end, mask), asn, isp))
+            current_batch.append(
+                (*encode_network_range(network, start, end, mask), asn, isp)
+            )
 
             # When batch size is reached, insert the batch
             if len(current_batch) >= batch_size:

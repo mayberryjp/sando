@@ -250,8 +250,11 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
         )
         database_patch.start()
         self.addCleanup(database_patch.stop)
-        for module in ("src.database.ignorelist", "src.routers.ignorelist",
-                       "src.database.core"):
+        for module in (
+            "src.database.ignorelist",
+            "src.routers.ignorelist",
+            "src.database.core",
+        ):
             for name in ("log_info", "log_error"):
                 logger_patch = patch(f"{module}.{name}")
                 logger_patch.start()
@@ -304,14 +307,19 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
         self.insert_entry()
         status, headers, body = self.request(etag=headers["ETag"])
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), [{
-            "ignorelist_id": "rule",
-            "src_ip": "10.0.0.1",
-            "dst_ip": "10.0.0.2",
-            "dst_port": 443,
-            "protocol": 6,
-            "added": "2026-11-23 10:00:00",
-        }])
+        self.assertEqual(
+            json.loads(body),
+            [
+                {
+                    "ignorelist_id": "rule",
+                    "src_ip": "10.0.0.1",
+                    "dst_ip": "10.0.0.2",
+                    "dst_port": 443,
+                    "protocol": 6,
+                    "added": "2026-11-23 10:00:00",
+                }
+            ],
+        )
         self.assertEqual(self.request(), (status, headers, body))
 
     def test_matching_etag_skips_list_query_and_serialization(self):
@@ -333,7 +341,8 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
                     self.assertEqual(body, b"")
                     serialize.assert_not_called()
                     selects = [
-                        sql for sql in statements
+                        sql
+                        for sql in statements
                         if sql.lstrip().upper().startswith("SELECT")
                     ]
                     self.assertEqual(
@@ -345,13 +354,16 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
         with patch("src.database.ignorelist.apply_ignorelist_entry"), patch(
             "src.database.ignorelist.delete_ignorelisted_alerts"
         ):
-            status, _, _ = self.request(method="POST", payload={
-                "ignorelist_id": "new-rule",
-                "src_ip": "10.0.0.1",
-                "dst_ip": "10.0.0.2",
-                "dst_port": 443,
-                "protocol": 6,
-            })
+            status, _, _ = self.request(
+                method="POST",
+                payload={
+                    "ignorelist_id": "new-rule",
+                    "src_ip": "10.0.0.1",
+                    "dst_ip": "10.0.0.2",
+                    "dst_port": 443,
+                    "protocol": 6,
+                },
+            )
         self.assertEqual(status, 200)
         status, headers, body = self.request(etag=etag)
         self.assertEqual(status, 200)
@@ -376,12 +388,16 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
 
     def test_import_bulk_delete_and_disable_invalidate_etag(self):
         etag = self.request()[1]["ETag"]
-        import_ignorelists({
-            "IgnoreListEntries": json.dumps([
-                ["one", "*", "10.0.0.1", 53, 17],
-                ["two", "*", "10.0.0.2", 53, 17],
-            ])
-        })
+        import_ignorelists(
+            {
+                "IgnoreListEntries": json.dumps(
+                    [
+                        ["one", "*", "10.0.0.1", 53, 17],
+                        ["two", "*", "10.0.0.2", 53, 17],
+                    ]
+                )
+            }
+        )
         status, headers, body = self.request(etag=etag)
         self.assertEqual(status, 200)
         self.assertNotEqual(headers["ETag"], etag)
@@ -427,9 +443,7 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
         uncommitted_token = self.conn.execute(
             "SELECT token FROM ignorelist_revision WHERE id = 1"
         ).fetchone()[0]
-        self.assertNotEqual(
-            f'"ignorelist-{uncommitted_token}"', original[1]["ETag"]
-        )
+        self.assertNotEqual(f'"ignorelist-{uncommitted_token}"', original[1]["ETag"])
         self.assertEqual(self.request(), original)
         self.conn.rollback()
         self.conn.executescript(CONST_CREATE_IGNORELIST_SQL)
@@ -437,12 +451,14 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
 
     def test_existing_database_upgrade_preserves_entries_and_tracks_edits(self):
         self.insert_entry()
-        self.conn.executescript("""
+        self.conn.executescript(
+            """
             DROP TRIGGER ignorelist_revision_insert;
             DROP TRIGGER ignorelist_revision_update;
             DROP TRIGGER ignorelist_revision_delete;
             DROP TABLE ignorelist_revision;
-        """)
+        """
+        )
         self.conn.executescript(CONST_CREATE_IGNORELIST_SQL)
         status, headers, body = self.request()
         self.assertEqual(status, 200)
@@ -518,15 +534,26 @@ class StaleIgnorelistTests(unittest.TestCase):
         app = Bottle()
         setup_ignorelist_routes(app)
         statuses = []
-        body = b"".join(app({
-            "REQUEST_METHOD": "GET", "PATH_INFO": "/api/ignorelist/stale",
-            "SERVER_NAME": "localhost", "SERVER_PORT": "80",
-            "SERVER_PROTOCOL": "HTTP/1.1", "wsgi.url_scheme": "http",
-            "wsgi.input": BytesIO(), "wsgi.errors": BytesIO(),
-        }, lambda status, headers, exc_info=None: statuses.append(status)))
+        body = b"".join(
+            app(
+                {
+                    "REQUEST_METHOD": "GET",
+                    "PATH_INFO": "/api/ignorelist/stale",
+                    "SERVER_NAME": "localhost",
+                    "SERVER_PORT": "80",
+                    "SERVER_PROTOCOL": "HTTP/1.1",
+                    "wsgi.url_scheme": "http",
+                    "wsgi.input": BytesIO(),
+                    "wsgi.errors": BytesIO(),
+                },
+                lambda status, headers, exc_info=None: statuses.append(status),
+            )
+        )
         return int(statuses[0].split()[0]), json.loads(body)
 
-    def test_preview_returns_cleanup_candidates_without_mutating_history_or_policy(self):
+    def test_preview_returns_cleanup_candidates_without_mutating_history_or_policy(
+        self,
+    ):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
             entries_path = Path(directory) / "ignorelist.db"
             flows_path = Path(directory) / "flows.db"
@@ -537,8 +564,14 @@ class StaleIgnorelistTests(unittest.TestCase):
             entries.executescript(CONST_CREATE_IGNORELIST_SQL)
             flows.execute("CREATE TABLE allflows (tags TEXT, last_seen TEXT)")
             identifiers = (
-                "old", "unseen", "unknown", "recent", "mixed", "invalid",
-                "prefix", "prefix_long",
+                "old",
+                "unseen",
+                "unknown",
+                "recent",
+                "mixed",
+                "invalid",
+                "prefix",
+                "prefix_long",
             )
             entries.executemany(
                 """INSERT INTO ignorelist (
@@ -560,42 +593,69 @@ class StaleIgnorelistTests(unittest.TestCase):
                     "INSERT INTO allflows VALUES (?, datetime('now', 'localtime', ?))",
                     (tag, modifier),
                 )
-            flows.executemany("INSERT INTO allflows VALUES (?, ?)", [
-                ("IgnoreList_unknown", None),
-                ("IgnoreList_mixed", None),
-                ("IgnoreList_invalid", "invalid"),
-                ("IgnoreList_unseen_long", "2026-11-30 08:00:00"),
-            ])
+            flows.executemany(
+                "INSERT INTO allflows VALUES (?, ?)",
+                [
+                    ("IgnoreList_unknown", None),
+                    ("IgnoreList_mixed", None),
+                    ("IgnoreList_invalid", "invalid"),
+                    ("IgnoreList_unseen_long", "2026-11-30 08:00:00"),
+                ],
+            )
             entries.commit()
             flows.commit()
             original_entries = entries.execute("SELECT * FROM ignorelist").fetchall()
             original_flows = flows.execute("SELECT * FROM allflows").fetchall()
-            revision = entries.execute("SELECT token FROM ignorelist_revision").fetchone()
-            with patch.dict("src.database.ignorelist.TABLE_DB_MAP", {
-                "ignorelist": str(entries_path), "allflows": str(flows_path),
-            }):
+            revision = entries.execute(
+                "SELECT token FROM ignorelist_revision"
+            ).fetchone()
+            with patch.dict(
+                "src.database.ignorelist.TABLE_DB_MAP",
+                {
+                    "ignorelist": str(entries_path),
+                    "allflows": str(flows_path),
+                },
+            ):
                 status, body = self.request_preview()
                 self.assertEqual(status, 200)
                 by_id = {row["ignorelist_id"]: row for row in body}
                 self.assertEqual(list(by_id), ["old", "prefix", "unknown", "unseen"])
-                self.assertEqual(by_id["old"], {
-                    "ignorelist_id": "old", "src_ip": "10.0.20.4", "dst_ip": "*",
-                    "dst_port": 0, "protocol": 1, "enabled": 0,
-                    "added": "2026-10-01 08:00:00",
-                    "last_seen": flows.execute(
-                        "SELECT last_seen FROM allflows WHERE tags = 'IgnoreList_old'"
-                    ).fetchone()[0],
-                    "reason": "inactive",
-                })
+                self.assertEqual(
+                    by_id["old"],
+                    {
+                        "ignorelist_id": "old",
+                        "src_ip": "10.0.20.4",
+                        "dst_ip": "*",
+                        "dst_port": 0,
+                        "protocol": 1,
+                        "enabled": 0,
+                        "added": "2026-10-01 08:00:00",
+                        "last_seen": flows.execute(
+                            "SELECT last_seen FROM allflows WHERE tags = 'IgnoreList_old'"
+                        ).fetchone()[0],
+                        "reason": "inactive",
+                    },
+                )
                 self.assertEqual(by_id["unknown"]["reason"], "unknown_last_seen")
                 self.assertEqual(by_id["unseen"]["reason"], "no_flow_history")
                 self.assertIsNone(by_id["unknown"]["last_seen"])
                 self.assertIsNone(by_id["unseen"]["last_seen"])
-                self.assertEqual(entries.execute("SELECT * FROM ignorelist").fetchall(), original_entries)
-                self.assertEqual(flows.execute("SELECT * FROM allflows").fetchall(), original_flows)
-                self.assertEqual(entries.execute("SELECT token FROM ignorelist_revision").fetchone(), revision)
+                self.assertEqual(
+                    entries.execute("SELECT * FROM ignorelist").fetchall(),
+                    original_entries,
+                )
+                self.assertEqual(
+                    flows.execute("SELECT * FROM allflows").fetchall(), original_flows
+                )
+                self.assertEqual(
+                    entries.execute("SELECT token FROM ignorelist_revision").fetchone(),
+                    revision,
+                )
                 self.assertEqual(delete_stale_ignorelist_entries(), len(body))
-                remaining = {row[0] for row in entries.execute("SELECT ignorelist_id FROM ignorelist")}
+                remaining = {
+                    row[0]
+                    for row in entries.execute("SELECT ignorelist_id FROM ignorelist")
+                }
                 self.assertEqual(remaining, set(identifiers) - set(by_id))
                 self.assertEqual(self.request_preview(), (200, []))
 
@@ -610,9 +670,13 @@ class StaleIgnorelistTests(unittest.TestCase):
             with sqlite3.connect(entries_path) as conn:
                 conn.executescript(CONST_CREATE_IGNORELIST_SQL)
             conn.close()
-            with patch.dict("src.database.ignorelist.TABLE_DB_MAP", {
-                "ignorelist": str(entries_path), "allflows": str(missing_path),
-            }):
+            with patch.dict(
+                "src.database.ignorelist.TABLE_DB_MAP",
+                {
+                    "ignorelist": str(entries_path),
+                    "allflows": str(missing_path),
+                },
+            ):
                 status, body = self.request_preview()
             self.assertEqual(status, 500)
             self.assertIn("error", body)

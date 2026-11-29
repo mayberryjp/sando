@@ -6,7 +6,6 @@ from datetime import datetime
 from src.const import CONST_SYNTHETICS_RETENTION_HOURS, TABLE_DB_MAP
 from src.database.core import connect_to_db, disconnect_from_db
 
-
 PROTOCOLS = ("netflow", "ipfix")
 
 
@@ -18,9 +17,11 @@ def _connect():
 
 
 def _local_hour(timestamp):
-    return int(datetime.fromtimestamp(timestamp).replace(
-        minute=0, second=0, microsecond=0
-    ).timestamp())
+    return int(
+        datetime.fromtimestamp(timestamp)
+        .replace(minute=0, second=0, microsecond=0)
+        .timestamp()
+    )
 
 
 def _expire(conn, now):
@@ -50,7 +51,9 @@ def delete_aged_synthetics(now=None):
         raise sqlite3.OperationalError("Newflows database is not ready")
     try:
         with conn:
-            conn.execute("DELETE FROM synthetic_newflows WHERE sent_hour < ?", (cutoff,))
+            conn.execute(
+                "DELETE FROM synthetic_newflows WHERE sent_hour < ?", (cutoff,)
+            )
     finally:
         disconnect_from_db(conn)
 
@@ -72,9 +75,19 @@ def send_registered_probe(sock, target, collector, probe_id, record, packet):
                 (probe_id, collector, exporter_ip, exporter_port, src_ip, dst_ip,
                  src_port, dst_port, protocol, sent_ns, sent_hour)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (probe_id, collector, exporter_ip, exporter_port,
-                 record["src_ip"], record["dst_ip"], record["src_port"],
-                 record["dst_port"], record["protocol"], sent_ns, hour),
+                (
+                    probe_id,
+                    collector,
+                    exporter_ip,
+                    exporter_port,
+                    record["src_ip"],
+                    record["dst_ip"],
+                    record["src_port"],
+                    record["dst_port"],
+                    record["protocol"],
+                    sent_ns,
+                    hour,
+                ),
             )
         sent_ns = time.time_ns()
         if sock.sendto(packet, target) != len(packet):
@@ -85,7 +98,8 @@ def send_registered_probe(sock, target, collector, probe_id, record, packet):
             _expire(conn, sent_ns / 1_000_000_000)
             conn.execute(
                 """UPDATE synthetic_probes SET sent_ns = ?, sent_hour = ?,
-                sent_confirmed = 1 WHERE probe_id = ?""", (sent_ns, hour, probe_id),
+                sent_confirmed = 1 WHERE probe_id = ?""",
+                (sent_ns, hour, probe_id),
             )
             conn.execute(
                 "UPDATE synthetics SET sent = sent + 1 WHERE protocol = ? AND hour = ?",
@@ -114,7 +128,9 @@ def identify_probes(collector, exporter, records):
         ).fetchall()
         registered = {row[:5]: row[5:] for row in rows}
         keys = ("src_ip", "dst_ip", "src_port", "dst_port", "protocol")
-        return [registered.get(tuple(record[key] for key in keys)) for record in records]
+        return [
+            registered.get(tuple(record[key] for key in keys)) for record in records
+        ]
     finally:
         disconnect_from_db(conn)
 
@@ -146,12 +162,15 @@ def _account_completion(conn, probe_id):
     row = conn.execute(
         """SELECT collector, sent_hour, sent_ns, completed_ns FROM synthetic_probes
         WHERE probe_id = ? AND sent_confirmed = 1 AND completed = 0
-          AND completed_ns IS NOT NULL""", (probe_id,),
+          AND completed_ns IS NOT NULL""",
+        (probe_id,),
     ).fetchone()
     if row is None:
         return
     latency = max(0, row[3] - row[2]) / 1_000_000
-    conn.execute("UPDATE synthetic_probes SET completed = 1 WHERE probe_id = ?", (probe_id,))
+    conn.execute(
+        "UPDATE synthetic_probes SET completed = 1 WHERE probe_id = ?", (probe_id,)
+    )
     conn.execute(
         """UPDATE synthetics SET processed = processed + 1,
         latency_sum_ms = latency_sum_ms + ?,
@@ -171,12 +190,23 @@ def get_synthetic_stats():
             latency_min_ms, latency_sum_ms / NULLIF(processed, 0), latency_max_ms
             FROM synthetics ORDER BY protocol, hour DESC"""
         ).fetchall()
-        keys = ("protocol", "hour", "sent", "processed", "loss", "loss_pct",
-                "min_latency_ms", "avg_latency_ms", "max_latency_ms")
+        keys = (
+            "protocol",
+            "hour",
+            "sent",
+            "processed",
+            "loss",
+            "loss_pct",
+            "min_latency_ms",
+            "avg_latency_ms",
+            "max_latency_ms",
+        )
         stats = []
         for row in rows:
             item = dict(zip(keys, row))
-            item["hour"] = datetime.fromtimestamp(item["hour"]).strftime("%Y-%m-%d %H:%M:%S")
+            item["hour"] = datetime.fromtimestamp(item["hour"]).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
             stats.append(item)
         return {"stats": stats}
     finally:

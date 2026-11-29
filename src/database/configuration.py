@@ -207,7 +207,9 @@ def update_flow_metrics(last_packets, last_flows, last_bytes, source=None):
     try:
         conn = connect_to_db("configuration")
         if not conn:
-            raise sqlite3.OperationalError("Unable to connect to configuration database")
+            raise sqlite3.OperationalError(
+                "Unable to connect to configuration database"
+            )
         conn.execute("BEGIN IMMEDIATE")
         config = dict(conn.execute("SELECT key, value FROM configuration").fetchall())
         total_packets = int(config.get("TotalPackets", 0))
@@ -226,12 +228,16 @@ def update_flow_metrics(last_packets, last_flows, last_bytes, source=None):
             if source not in ("netflow", "ipfix"):
                 raise ValueError(f"Unknown collector metrics source: {source}")
             for suffix, value in (
-                ("Packets", last_packets), ("Flows", last_flows), ("Bytes", last_bytes),
+                ("Packets", last_packets),
+                ("Flows", last_flows),
+                ("Bytes", last_bytes),
             ):
                 key = f"{source}Last{suffix}"
                 updates[key] = value
                 other = "ipfix" if source == "netflow" else "netflow"
-                updates[f"Last{suffix}"] = value + int(config.get(f"{other}Last{suffix}", 0))
+                updates[f"Last{suffix}"] = value + int(
+                    config.get(f"{other}Last{suffix}", 0)
+                )
 
         from datetime import datetime
 

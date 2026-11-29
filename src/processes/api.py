@@ -25,8 +25,8 @@ from src.routers.integrations import setup_integrations_routes
 from src.routers.liveflows import setup_liveflows_routes
 from src.routers.localhosts import setup_localhosts_routes
 from src.routers.localhoststags import setup_localhoststags_routes
-from src.routers.services import setup_services_routes
 from src.routers.senderstats import setup_senderstats_routes
+from src.routers.services import setup_services_routes
 from src.routers.synthetics import setup_synthetics_routes
 from src.routers.threatscore import setup_threatscore_routes
 from src.routers.trafficstats import setup_trafficstats_routes

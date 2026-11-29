@@ -14,6 +14,9 @@ def setup_synthetics_routes(app):
         try:
             return get_synthetic_stats()
         except sqlite3.Error as exc:
-            log_warn(logging.getLogger(__name__), f"[WARN] Synthetic statistics unavailable: {exc}")
+            log_warn(
+                logging.getLogger(__name__),
+                f"[WARN] Synthetic statistics unavailable: {exc}",
+            )
             response.status = 503
             return {"error": "Synthetic statistics unavailable"}

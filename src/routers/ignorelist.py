@@ -143,7 +143,9 @@ def setup_ignorelist_routes(app):
         try:
             return json.dumps(get_stale_ignorelist_entries())
         except sqlite3.Error as error:
-            log_error(logger, f"[ERROR] Failed to fetch stale ignorelist entries: {error}")
+            log_error(
+                logger, f"[ERROR] Failed to fetch stale ignorelist entries: {error}"
+            )
             response.status = 500
             return {"error": "Failed to fetch stale ignorelist entries"}
 

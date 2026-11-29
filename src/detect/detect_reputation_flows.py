@@ -63,7 +63,9 @@ def detect_reputation_flows(rows, config_dict, reputation_data):
         # Check if src_ip or dst_ip is in LOCAL_NETWORKS
         is_src_local = is_ip_in_range(src_ip, LOCAL_NETWORKS)
 
-        (reputation_match, match_network) = find_match(dst_ip_int, ipaddress.ip_address(dst_ip).version)
+        (reputation_match, match_network) = find_match(
+            dst_ip_int, ipaddress.ip_address(dst_ip).version
+        )
 
         # If src_ip is local, check dst_ip against the reputation list
         if is_src_local and reputation_match:

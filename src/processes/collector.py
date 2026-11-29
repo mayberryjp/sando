@@ -23,8 +23,8 @@ from src.const import (
     CONST_CREATE_LOCALHOSTS_SQL,
     CONST_CREATE_NEWFLOWS_SQL,
     CONST_CREATE_REPUTATIONLIST_SQL,
-    CONST_CREATE_SERVICES_SQL,
     CONST_CREATE_SENDERSTATS_SQL,
+    CONST_CREATE_SERVICES_SQL,
     CONST_CREATE_SYNTHETICS_SQL,
     CONST_CREATE_TORNODES_SQL,
     CONST_CREATE_TRAFFICSTATS_SQL,
@@ -42,19 +42,23 @@ from src.database.common import (
     store_site_name,
     store_version,
 )
-from src.database.configuration import get_config_settings, update_config_setting, update_flow_metrics
+from src.database.configuration import (
+    get_config_settings,
+    update_config_setting,
+    update_flow_metrics,
+)
 from src.database.core import (
     create_table,
     delete_aged_dbperformance,
     delete_all_records,
 )
 from src.database.customtags import import_custom_tags
-from src.database.synthetics import delete_aged_synthetics
 from src.database.ignorelist import (
     import_ignorelists,
     whitelist_approved_dns_servers,
     whitelist_approved_ntp_servers,
 )
+from src.database.synthetics import delete_aged_synthetics
 from src.utils.locallogging import dump_json, log_error, log_info, log_warn
 from src.utils.netflow import handle_netflow_v5
 
@@ -196,7 +200,9 @@ def main():
     log_info(logger, f"[INFO] Starting NetFlow v5 collector {VERSION} at {SITE}")
     while not config_dict or int(config_dict.get("StartCollector", 1)) != 1:
         update_flow_metrics(0, 0, 0, source="netflow")
-        log_info(logger, "[INFO] NetFlow collector disabled; checking again in 30 seconds")
+        log_info(
+            logger, "[INFO] NetFlow collector disabled; checking again in 30 seconds"
+        )
         time.sleep(30)
         config_dict = get_config_settings()
         if not config_dict:

@@ -58,14 +58,20 @@ def encode_ip_number(value, ip_version):
 
 
 def decode_ip_number(value):
-    return int(value[3:], 16) if isinstance(value, str) and value.startswith("v6:") else int(value)
+    return (
+        int(value[3:], 16)
+        if isinstance(value, str) and value.startswith("v6:")
+        else int(value)
+    )
 
 
 def encode_network_range(network, start_ip, end_ip, netmask):
     version = ipaddress.ip_network(network, strict=False).version
     return (
-        network, encode_ip_number(start_ip, version),
-        encode_ip_number(end_ip, version), encode_ip_number(netmask, version),
+        network,
+        encode_ip_number(start_ip, version),
+        encode_ip_number(end_ip, version),
+        encode_ip_number(netmask, version),
     )
 
 

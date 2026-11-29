@@ -31,7 +31,9 @@ def run_synthetics(stop_event=None):
                     try:
                         send_probe(collector, config_dict)
                     except Exception as exc:
-                        log_warn(logger, f"[WARN] Synthetic {collector} send failed: {exc}")
+                        log_warn(
+                            logger, f"[WARN] Synthetic {collector} send failed: {exc}"
+                        )
         next_send += CONST_SYNTHETICS_INTERVAL
         now = time.monotonic()
         # Do not emit catch-up bursts after a pause or a slow send.

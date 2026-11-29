@@ -49,8 +49,14 @@ def update_sender_stats(stats, collector):
                     flow_count = flow_count + excluded.flow_count,
                     error_count = error_count + excluded.error_count""",
                 (
-                    (sender_ip, collector, hour, counts["packet_count"],
-                     counts["flow_count"], counts["error_count"])
+                    (
+                        sender_ip,
+                        collector,
+                        hour,
+                        counts["packet_count"],
+                        counts["flow_count"],
+                        counts["error_count"],
+                    )
                     for (sender_ip, hour), counts in stats.items()
                     if hour >= cutoff
                 ),
@@ -73,16 +79,19 @@ def get_sender_stats(*, sender_ip=None, collector=None):
         with conn:
             _expire(conn)
             rows = conn.execute(
-                "SELECT * FROM senderstats" + where
+                "SELECT * FROM senderstats"
+                + where
                 + " ORDER BY timestamp DESC, sender_ip, collector",
                 params,
             ).fetchall()
         stats = []
         for row in rows:
             item = dict(row)
-            item["timestamp"] = datetime.fromtimestamp(
-                item["timestamp"]
-            ).astimezone().isoformat(timespec="seconds")
+            item["timestamp"] = (
+                datetime.fromtimestamp(item["timestamp"])
+                .astimezone()
+                .isoformat(timespec="seconds")
+            )
             stats.append(item)
         return {"stats": stats}
     finally:

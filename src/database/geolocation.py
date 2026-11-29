@@ -39,7 +39,10 @@ def insert_geolocation(rows):
                         network, start_ip, end_ip, netmask, country_name
                     ) VALUES (?, ?, ?, ?, ?)
                 """,
-                    (*encode_network_range(network, start_ip, end_ip, netmask), country_name),
+                    (
+                        *encode_network_range(network, start_ip, end_ip, netmask),
+                        country_name,
+                    ),
                 )
                 success_count += 1
             except sqlite3.Error as e:
@@ -85,7 +88,13 @@ def get_all_geolocations():
         )
         results = cursor.fetchall()
         return [
-            (network, decode_ip_number(start), decode_ip_number(end), decode_ip_number(mask), country)
+            (
+                network,
+                decode_ip_number(start),
+                decode_ip_number(end),
+                decode_ip_number(mask),
+                country,
+            )
             for network, start, end, mask, country in results
         ]
     except sqlite3.Error as e:

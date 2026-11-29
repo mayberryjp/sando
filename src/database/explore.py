@@ -42,7 +42,9 @@ def bulk_populate_master_flow_view():
         log_info(logger, "[INFO] Loading geolocation...")
         src_conn = connect_to_db("geolocation")
         src_cursor = src_conn.cursor()
-        src_cursor.execute("SELECT network, start_ip, end_ip, country_name FROM geolocation")
+        src_cursor.execute(
+            "SELECT network, start_ip, end_ip, country_name FROM geolocation"
+        )
         geolocation_rows = src_cursor.fetchall()
         geolocations = {4: [], 6: []}
         for network, start_ip, end_ip, country in geolocation_rows:
@@ -150,8 +152,12 @@ def bulk_populate_master_flow_view():
             )
             src_country = lookup_geo(src_ip) if ip_to_int(src_ip) is not None else None
             dst_country = lookup_geo(dst_ip) if ip_to_int(dst_ip) is not None else None
-            src_asn, src_isp = lookup_ipasn(src_ip) if ip_to_int(src_ip) is not None else (None, None)
-            dst_asn, dst_isp = lookup_ipasn(dst_ip) if ip_to_int(dst_ip) is not None else (None, None)
+            src_asn, src_isp = (
+                lookup_ipasn(src_ip) if ip_to_int(src_ip) is not None else (None, None)
+            )
+            dst_asn, dst_isp = (
+                lookup_ipasn(dst_ip) if ip_to_int(dst_ip) is not None else (None, None)
+            )
             src_sandoname = localhosts.get(src_ip, {}).get("description", "")
             dst_sandoname = localhosts.get(dst_ip, {}).get("description", "")
 

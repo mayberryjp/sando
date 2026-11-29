@@ -37,7 +37,15 @@ def detect_geolocation_flows(rows, config_dict, geolocation_data):
                 :5
             ]  # Take first 4 elements
             if country in banned_countries:
-                geo_ranges.append((start_ip, end_ip, netmask, country, ipaddress.ip_network(network).version))
+                geo_ranges.append(
+                    (
+                        start_ip,
+                        end_ip,
+                        netmask,
+                        country,
+                        ipaddress.ip_network(network).version,
+                    )
+                )
 
     # Sort ranges by start_ip for efficient lookup
     geo_ranges.sort(key=lambda x: x[0])
@@ -83,8 +91,12 @@ def detect_geolocation_flows(rows, config_dict, geolocation_data):
             continue
 
         # Find matching countries
-        src_country = find_matching_country(src_ip_int, ipaddress.ip_address(src_ip).version)
-        dst_country = find_matching_country(dst_ip_int, ipaddress.ip_address(dst_ip).version)
+        src_country = find_matching_country(
+            src_ip_int, ipaddress.ip_address(src_ip).version
+        )
+        dst_country = find_matching_country(
+            dst_ip_int, ipaddress.ip_address(dst_ip).version
+        )
 
         # log_info(logger, f"[DEBUG] src_ip: {src_ip}, dst_ip: {dst_ip}, src_country: {src_country}, dst_country: {dst_country}")
         if src_country or dst_country:

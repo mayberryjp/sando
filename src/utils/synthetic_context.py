@@ -1,7 +1,6 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-
 _context = ContextVar("synthetic_detection", default=None)
 
 

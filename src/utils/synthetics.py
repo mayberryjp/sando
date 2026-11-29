@@ -6,8 +6,10 @@ import time
 import uuid
 
 from src.const import (
-    CONST_COLLECTOR_LISTEN_ADDRESS, CONST_COLLECTOR_LISTEN_PORT,
-    CONST_IPFIX_LISTEN_ADDRESS, CONST_IPFIX_LISTEN_PORT,
+    CONST_COLLECTOR_LISTEN_ADDRESS,
+    CONST_COLLECTOR_LISTEN_PORT,
+    CONST_IPFIX_LISTEN_ADDRESS,
+    CONST_IPFIX_LISTEN_PORT,
 )
 from src.database.configuration import get_local_network_cidrs
 from src.database.synthetics import send_registered_probe
@@ -46,9 +48,24 @@ def encode_probe(collector, record, now=None):
             "!IIIHHIIIIHHBBBBHHBBH",
             int(ipaddress.ip_address(record["src_ip"])),
             int(ipaddress.ip_address(record["dst_ip"])),
-            0, 0, 0, record["packets"], record["bytes"], 1000, 1000,
-            record["src_port"], record["dst_port"], 0, 2, record["protocol"],
-            0, 0, 0, 0, 0, 0,
+            0,
+            0,
+            0,
+            record["packets"],
+            record["bytes"],
+            1000,
+            1000,
+            record["src_port"],
+            record["dst_port"],
+            0,
+            2,
+            record["protocol"],
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
         )
         return header + flow
     if collector != "ipfix":
@@ -59,9 +76,13 @@ def encode_probe(collector, record, now=None):
     )
     data = struct.pack(
         "!4s4sHHBII",
-        socket.inet_aton(record["src_ip"]), socket.inet_aton(record["dst_ip"]),
-        record["src_port"], record["dst_port"], record["protocol"],
-        record["packets"], record["bytes"],
+        socket.inet_aton(record["src_ip"]),
+        socket.inet_aton(record["dst_ip"]),
+        record["src_port"],
+        record["dst_port"],
+        record["protocol"],
+        record["packets"],
+        record["bytes"],
     )
     data += b"\0" * (-len(data) % 4)
     sets = struct.pack("!HH", 2, 4 + len(template)) + template

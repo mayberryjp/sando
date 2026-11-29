@@ -159,20 +159,29 @@ class DHCPServer:
             requested_ip = self._bytes_to_ip(requested) if requested else None
             scope = self._resolve_scope(
                 packet["giaddr"],
-                packet["yiaddr"] if packet["yiaddr"] != "0.0.0.0"
-                else requested_ip or packet["ciaddr"],
+                (
+                    packet["yiaddr"]
+                    if packet["yiaddr"] != "0.0.0.0"
+                    else requested_ip or packet["ciaddr"]
+                ),
             )
             details = DHCPServer.make_json_serializable(packet)
-            details["hostname"] = packet["options"].get(
-                DHCP_OPTION_HOSTNAME, b""
-            ).decode("utf-8", errors="replace") or None
+            details["hostname"] = (
+                packet["options"]
+                .get(DHCP_OPTION_HOSTNAME, b"")
+                .decode("utf-8", errors="replace")
+                or None
+            )
             details["requested_ip"] = requested_ip
             lease = packet["options"].get(DHCP_OPTION_LEASE_TIME)
-            details["lease_time"] = struct.unpack("!I", lease)[0] if lease and len(lease) == 4 else None
+            details["lease_time"] = (
+                struct.unpack("!I", lease)[0] if lease and len(lease) == 4 else None
+            )
             fields.update(
                 interface=scope.get("firewall_interface_name") if scope else None,
-                dhcp_message=DHCP_MESSAGE_NAMES.get(option[0], "Unknown")
-                if option else None,
+                dhcp_message=(
+                    DHCP_MESSAGE_NAMES.get(option[0], "Unknown") if option else None
+                ),
                 transaction_id=f"{packet['xid']:08x}",
                 client_mac=packet["mac"],
                 details=details,
@@ -240,7 +249,10 @@ class DHCPServer:
             value = data[i + 2 : i + 2 + length]
             if option == DHCP_OPTION_MESSAGE_TYPE and length != 1:
                 raise ValueError("DHCP message type must be one byte")
-            if option in (DHCP_OPTION_REQUESTED_IP, DHCP_OPTION_SERVER_ID) and length != 4:
+            if (
+                option in (DHCP_OPTION_REQUESTED_IP, DHCP_OPTION_SERVER_ID)
+                and length != 4
+            ):
                 raise ValueError("DHCP IP option must be four bytes")
             packet["options"][option] = value
             i += 2 + length
@@ -574,7 +586,9 @@ class DHCPServer:
             assigned_ip = self._get_registered_ip(
                 mac, packet
             )  # Still record new localhosts
-            self._record_event("request_ignored", packet, addr, "Passive monitoring enabled")
+            self._record_event(
+                "request_ignored", packet, addr, "Passive monitoring enabled"
+            )
             return
 
         assigned_ip = self._get_registered_ip(mac, packet)
@@ -637,7 +651,9 @@ class DHCPServer:
             assigned_ip = self._get_registered_ip(
                 mac, packet
             )  # Still record new localhosts
-            self._record_event("request_ignored", packet, addr, "Passive monitoring enabled")
+            self._record_event(
+                "request_ignored", packet, addr, "Passive monitoring enabled"
+            )
             return
 
         requested_ip = None
@@ -681,7 +697,9 @@ class DHCPServer:
                     if packet["giaddr"] != "0.0.0.0"
                     else ("255.255.255.255", 68)
                 )
-                self._send_reply(nak, dest_addr, "Requested IP differs from registered IP")
+                self._send_reply(
+                    nak, dest_addr, "Requested IP differs from registered IP"
+                )
                 log_info(self.logger, f"[INFO] Sent DHCP NAK to {dest_addr}")
             except OSError as e:
                 log_error(self.logger, f"[ERROR] Failed to send NAK: {e}")
@@ -777,15 +795,20 @@ class DHCPServer:
                 data, addr = self.sock.recvfrom(4096)
                 packet = self._parse_dhcp_packet(data)
                 if DHCP_OPTION_MESSAGE_TYPE not in packet["options"]:
-                    self._record_event("packet_dropped", packet, addr, "Missing DHCP message type")
+                    self._record_event(
+                        "packet_dropped", packet, addr, "Missing DHCP message type"
+                    )
                     continue
                 msg_type = packet["options"][DHCP_OPTION_MESSAGE_TYPE][0]
                 self._record_event(
                     "reply_received" if packet["op"] == 2 else "request_received",
-                    packet, addr,
+                    packet,
+                    addr,
                 )
                 if packet["op"] != 1:
-                    self._record_event("packet_dropped", packet, addr, "Not a client request")
+                    self._record_event(
+                        "packet_dropped", packet, addr, "Not a client request"
+                    )
                     continue
                 if msg_type == DHCP_DISCOVER:
                     self._handle_discover(packet, addr)
@@ -796,7 +819,9 @@ class DHCPServer:
                 elif msg_type == DHCP_INFORM:
                     self._handle_inform(packet, addr)
                 else:
-                    self._record_event("request_ignored", packet, addr, "Unsupported DHCP message type")
+                    self._record_event(
+                        "request_ignored", packet, addr, "Unsupported DHCP message type"
+                    )
             except Exception as e:
                 log_error(self.logger, f"[ERROR] Error processing DHCP packet: {e}")
                 self._record_event("processing_error", packet, addr, str(e))

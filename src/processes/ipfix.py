@@ -10,14 +10,23 @@ from src.utils.locallogging import log_error, log_info
 
 
 def collector_dependencies_ready():
-    for table in ("configuration", "ignorelist", "newflows", "localhosts", "senderstats"):
+    for table in (
+        "configuration",
+        "ignorelist",
+        "newflows",
+        "localhosts",
+        "senderstats",
+    ):
         conn = connect_to_db(table)
         if not conn:
             return False
         try:
             conn.execute(f"SELECT 1 FROM {table} LIMIT 0")
         except sqlite3.Error as exc:
-            log_error(logging.getLogger(__name__), f"[ERROR] IPFIX dependency {table} not ready: {exc}")
+            log_error(
+                logging.getLogger(__name__),
+                f"[ERROR] IPFIX dependency {table} not ready: {exc}",
+            )
             return False
         finally:
             disconnect_from_db(conn)
@@ -27,7 +36,9 @@ def collector_dependencies_ready():
 def main():
     logger = logging.getLogger(__name__)
     # Only collector bootstraps configuration/schema; do not repeat destructive initialization.
-    log_info(logger, "[INFO] IPFIX process waiting 30 seconds for collector initialization")
+    log_info(
+        logger, "[INFO] IPFIX process waiting 30 seconds for collector initialization"
+    )
     time.sleep(30)
     while True:
         if collector_dependencies_ready():
@@ -37,14 +48,23 @@ def main():
                 or "StartIpfixCollector" not in config_dict
                 or int(config_dict.get("CollectorInitialized", 0)) != 1
             ):
-                log_error(logger, "[ERROR] IPFIX configuration not ready; retrying in 30 seconds")
+                log_error(
+                    logger,
+                    "[ERROR] IPFIX configuration not ready; retrying in 30 seconds",
+                )
             elif int(config_dict["StartIpfixCollector"]) == 1:
                 break
             else:
                 update_flow_metrics(0, 0, 0, source="ipfix")
-                log_info(logger, "[INFO] IPFIX collector disabled; checking again in 30 seconds")
+                log_info(
+                    logger,
+                    "[INFO] IPFIX collector disabled; checking again in 30 seconds",
+                )
         else:
-            log_error(logger, "[ERROR] Waiting for IPFIX database dependencies; retrying in 30 seconds")
+            log_error(
+                logger,
+                "[ERROR] Waiting for IPFIX database dependencies; retrying in 30 seconds",
+            )
         time.sleep(30)
     log_info(logger, f"[INFO] Starting IPFIX v10 collector {VERSION}")
     handle_ipfix()

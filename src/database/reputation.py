@@ -66,7 +66,12 @@ def get_all_reputation_records():
         cursor.execute("SELECT network, start_ip, end_ip, netmask FROM reputationlist")
         results = cursor.fetchall()
         return [
-            (network, decode_ip_number(start), decode_ip_number(end), decode_ip_number(mask))
+            (
+                network,
+                decode_ip_number(start),
+                decode_ip_number(end),
+                decode_ip_number(mask),
+            )
             for network, start, end, mask in results
         ]
     except sqlite3.Error as e:

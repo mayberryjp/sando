@@ -46,8 +46,7 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
     logger = logging.getLogger(__name__)
     tag_entries = json.loads(config_dict.get("TagEntries", "[]"))
     local_networks = [
-        ipaddress.ip_network(cidr)
-        for cidr in get_local_network_cidrs(config_dict)
+        ipaddress.ip_network(cidr) for cidr in get_local_network_cidrs(config_dict)
     ]
     broadcast_addresses = {
         calculate_broadcast(str(network))
@@ -82,8 +81,12 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
         probes = identify_probes(source, packet[1], decoded)
         for record, probe in zip(decoded, probes):
             record = apply_tags(
-                record, ignorelist, broadcast_addresses, tag_entries,
-                config_dict, CONST_LINK_LOCAL_RANGE,
+                record.copy(),
+                ignorelist,
+                broadcast_addresses,
+                tag_entries,
+                config_dict,
+                CONST_LINK_LOCAL_RANGE,
             )
             if probe is not None:
                 synthetic_count += 1
@@ -92,16 +95,18 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
                     records.append(record)
                 continue
             real_count += 1
-            if int(config_dict.get("WriteNewFlowsToCsv", 0)) == 1:
-                filename = "/database/ipfix_newflows.csv" if source == "ipfix" else "/database/newflows.csv"
-                write_new_flow_to_csv(record, filename)
             records.append(record)
             total_packets += record["packets"]
             total_bytes += record["bytes"]
             for direction in ("src", "dst"):
                 stats = ip_stats.setdefault(
                     record[f"{direction}_ip"],
-                    {"src_packets": 0, "dst_packets": 0, "src_bytes": 0, "dst_bytes": 0},
+                    {
+                        "src_packets": 0,
+                        "dst_packets": 0,
+                        "src_bytes": 0,
+                        "dst_bytes": 0,
+                    },
                 )
                 stats[f"{direction}_packets"] += record["packets"]
                 stats[f"{direction}_bytes"] += record["bytes"]
@@ -113,27 +118,64 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
             counts["packet_count"] += 1
             counts["flow_count"] += real_count
 
+    update_new_flows(records)
     try:
         update_sender_stats(sender_stats, source)
-    except sqlite3.Error as exc:
+    except (
+        sqlite3.Error,
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        RuntimeError,
+        ArithmeticError,
+    ) as exc:
         log_error(logger, f"[ERROR] Failed to update {name} sender statistics: {exc}")
-    update_new_flows(records)
-    real_flow_count = sum("_synthetic_probe" not in record for record in records)
-    if not update_flow_metrics(total_packets, real_flow_count, total_bytes, source=source):
-        log_error(logger, f"[ERROR] Failed to update {name} metrics")
-    for ip, stats in ip_stats.items():
-        address = ipaddress.ip_address(ip)
-        if any(address in network for network in local_networks):
-            update_localhost_stats(
-                ip, stats["src_packets"], stats["dst_packets"],
-                stats["src_bytes"], stats["dst_bytes"],
+    # Once flows are committed, ancillary failures must not replay their counters.
+    try:
+        real_flow_count = sum("_synthetic_probe" not in record for record in records)
+        if not update_flow_metrics(
+            total_packets, real_flow_count, total_bytes, source=source
+        ):
+            log_error(logger, f"[ERROR] Failed to update {name} metrics")
+        for ip, stats in ip_stats.items():
+            address = ipaddress.ip_address(ip)
+            if any(address in network for network in local_networks):
+                update_localhost_stats(
+                    ip,
+                    stats["src_packets"],
+                    stats["dst_packets"],
+                    stats["src_bytes"],
+                    stats["dst_bytes"],
+                )
+        if int(config_dict.get("WriteNewFlowsToCsv", 0)) == 1:
+            filename = (
+                "/database/ipfix_newflows.csv"
+                if source == "ipfix"
+                else "/database/newflows.csv"
             )
-    if datagram_count:
-        log_info(logger, f"[INFO] Processed {len(records)} {name} flows from {datagram_count} packets")
+            for record in records:
+                if "_synthetic_probe" not in record:
+                    write_new_flow_to_csv(record, filename)
+        if datagram_count:
+            log_info(
+                logger,
+                f"[INFO] Processed {len(records)} {name} flows from {datagram_count} packets",
+            )
+    except (
+        sqlite3.Error,
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        RuntimeError,
+        ArithmeticError,
+    ) as exc:
+        log_error(logger, f"[ERROR] {name} post-persistence updates failed: {exc}")
 
 
 def drain_flow_packets(packet_queue):
-    while True:
+    for _ in range(packet_queue.qsize()):
         try:
             yield packet_queue.get_nowait()
         except Empty:
@@ -142,6 +184,8 @@ def drain_flow_packets(packet_queue):
 
 def process_flow_packets(packet_queue, parse_packet, name, source, stop_event):
     logger = logging.getLogger(__name__)
+    pending_packets = None
+    decoded_packets = {}
     while not stop_event.is_set():
         try:
             config_dict = get_config_settings()
@@ -153,16 +197,47 @@ def process_flow_packets(packet_queue, parse_packet, name, source, stop_event):
             if interval <= 0:
                 raise ValueError("CollectorProcessingInterval must be positive")
             ignorelist = get_ignorelist()
-            packets = drain_flow_packets(packet_queue)
-            process_flow_batch(packets, parse_packet, name, source, config_dict, ignorelist)
+            if ignorelist is None:
+                raise sqlite3.OperationalError("Ignorelist is unavailable")
+            if pending_packets is None:
+                pending_packets = list(drain_flow_packets(packet_queue))
+            packet_indices = iter(range(len(pending_packets)))
+
+            def pending_parser(*packet):
+                # Retain each packet's decoding even if IPFIX templates later change.
+                index = next(packet_indices)
+                if index not in decoded_packets:
+                    decoded_packets[index] = parse_packet(*packet)
+                return decoded_packets[index]
+
+            process_flow_batch(
+                pending_packets, pending_parser, name, source, config_dict, ignorelist
+            )
+            pending_packets = None
+            decoded_packets.clear()
             stop_event.wait(interval)
-        except (sqlite3.Error, ValueError, TypeError, OSError) as exc:
+        except (
+            sqlite3.Error,
+            ValueError,
+            TypeError,
+            KeyError,
+            OSError,
+            RuntimeError,
+            ArithmeticError,
+        ) as exc:
             log_error(logger, f"[ERROR] Failed to process {name} packets: {exc}")
             stop_event.wait(60)
 
 
-def run_flow_collector(listen_address, listen_port, parse_packet, name, source,
-                       packet_queue=None, stop_event=None):
+def run_flow_collector(
+    listen_address,
+    listen_port,
+    parse_packet,
+    name,
+    source,
+    packet_queue=None,
+    stop_event=None,
+):
     logger = logging.getLogger(__name__)
     packet_queue = packet_queue if packet_queue is not None else Queue()
     stop_event = stop_event if stop_event is not None else threading.Event()
@@ -175,7 +250,10 @@ def run_flow_collector(listen_address, listen_port, parse_packet, name, source,
             log_error(logger, f"[ERROR] Cannot bind {name} listener: {exc}")
             raise
         listener.settimeout(1)
-        log_info(logger, f"[INFO] {name} collector listening on {listen_address}:{listen_port}")
+        log_info(
+            logger,
+            f"[INFO] {name} collector listening on {listen_address}:{listen_port}",
+        )
         receiver = threading.Thread(
             target=collect_flow_packets,
             args=(listener, packet_queue, stop_event, name, receiver_failed),
@@ -193,20 +271,43 @@ def run_flow_collector(listen_address, listen_port, parse_packet, name, source,
 
 def write_new_flow_to_csv(record, filename="/database/newflows.csv"):
     fieldnames = [
-        "local_timestamp", "src_ip", "dst_ip", "nexthop", "input_iface",
-        "output_iface", "packets", "bytes", "start_time", "end_time",
-        "src_port", "dst_port", "tcp_flags", "protocol", "tos", "src_as",
-        "dst_as", "src_mask", "dst_mask", "tags", "last_seen", "times_seen",
+        "local_timestamp",
+        "src_ip",
+        "dst_ip",
+        "nexthop",
+        "input_iface",
+        "output_iface",
+        "packets",
+        "bytes",
+        "start_time",
+        "end_time",
+        "src_port",
+        "dst_port",
+        "tcp_flags",
+        "protocol",
+        "tos",
+        "src_as",
+        "dst_as",
+        "src_mask",
+        "dst_mask",
+        "tags",
+        "last_seen",
+        "times_seen",
     ]
     try:
-        line = ",".join(
-            [datetime.now().isoformat()]
-            + [str(record.get(key, "")) for key in fieldnames[1:]]
-        ) + "\n"
+        line = (
+            ",".join(
+                [datetime.now().isoformat()]
+                + [str(record.get(key, "")) for key in fieldnames[1:]]
+            )
+            + "\n"
+        )
         if not os.path.isfile(filename) or os.path.getsize(filename) == 0:
             with open(filename, "a") as handle:
                 handle.write(",".join(fieldnames) + "\n")
         with open(filename, "a") as handle:
             handle.write(line)
     except OSError as exc:
-        log_error(logging.getLogger(__name__), f"[ERROR] Failed to write flow to CSV: {exc}")
+        log_error(
+            logging.getLogger(__name__), f"[ERROR] Failed to write flow to CSV: {exc}"
+        )

@@ -166,7 +166,8 @@ def create_asn_database():
 
                 total_entries = sum(
                     len(asn_data.get("ipv4", [])) + len(asn_data.get("ipv6", []))
-                    for asn_data in data.values() if isinstance(asn_data, dict)
+                    for asn_data in data.values()
+                    if isinstance(asn_data, dict)
                 )
                 log_info(
                     logger,
@@ -212,7 +213,10 @@ def create_asn_database():
 
                             success, inserted = insert_asn_records_batch(current_batch)
                             if not success:
-                                log_error(logger, "[ERROR] ASN batch import failed; leaving ETag unchanged for retry")
+                                log_error(
+                                    logger,
+                                    "[ERROR] ASN batch import failed; leaving ETag unchanged for retry",
+                                )
                                 return
                             count += inserted
                             current_batch = []
@@ -223,7 +227,10 @@ def create_asn_database():
 
                     success, inserted = insert_asn_records_batch(current_batch)
                     if not success:
-                        log_error(logger, "[ERROR] ASN batch import failed; leaving ETag unchanged for retry")
+                        log_error(
+                            logger,
+                            "[ERROR] ASN batch import failed; leaving ETag unchanged for retry",
+                        )
                         return
                     count += inserted
 

@@ -166,7 +166,10 @@ def create_geolocation_db():
 
         for blocks_csv_path in blocks_csv_paths:
             if not os.path.exists(blocks_csv_path):
-                log_warn(logger, f"[WARN] Missing {blocks_csv_path}; IPv6 country enrichment unavailable until data is refreshed")
+                log_warn(
+                    logger,
+                    f"[WARN] Missing {blocks_csv_path}; IPv6 country enrichment unavailable until data is refreshed",
+                )
                 continue
             with open(blocks_csv_path, "r", encoding="utf-8") as blocks_file:
                 reader = csv.DictReader(blocks_file)
@@ -184,7 +187,10 @@ def create_geolocation_db():
                         success_count, _ = insert_geolocation(geolocation_batch)
                         total_records += success_count
                         geolocation_batch = []
-                        log_info(logger, f"[INFO] Inserted {total_records} geolocation records so far...")
+                        log_info(
+                            logger,
+                            f"[INFO] Inserted {total_records} geolocation records so far...",
+                        )
 
         # Process any remaining records in the last batch
         if geolocation_batch:
@@ -212,7 +218,10 @@ def create_geolocation_db():
                     try:
                         ipaddress.ip_network(network, strict=False)
                     except ValueError as exc:
-                        log_warn(logger, f"[WARN] Invalid OtherNetworks entry {network}: {exc}")
+                        log_warn(
+                            logger,
+                            f"[WARN] Invalid OtherNetworks entry {network}: {exc}",
+                        )
                         continue
                     start_ip, end_ip, netmask = ip_network_to_range(network)
                     if start_ip is not None:
@@ -290,7 +299,9 @@ def lookup_ip_country(ip_address):
             log_error(logger, f"[ERROR] Invalid IP address format: {ip_address}")
             return None
 
-        result = get_country_by_ip_int(ip_int, ip_version=ipaddress.ip_address(ip_address).version)
+        result = get_country_by_ip_int(
+            ip_int, ip_version=ipaddress.ip_address(ip_address).version
+        )
 
         if result:
             return result

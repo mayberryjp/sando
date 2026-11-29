@@ -30,8 +30,17 @@ def delete_aged_dhcp_logs():
         disconnect_from_db(conn)
 
 
-def insert_dhcp_log(event, *, interface=None, dhcp_message=None, peer=None,
-                    transaction_id=None, client_mac=None, reason=None, details=None):
+def insert_dhcp_log(
+    event,
+    *,
+    interface=None,
+    dhcp_message=None,
+    peer=None,
+    transaction_id=None,
+    client_mac=None,
+    reason=None,
+    details=None,
+):
     conn = _connect()
     try:
         with conn:
@@ -42,17 +51,30 @@ def insert_dhcp_log(event, *, interface=None, dhcp_message=None, peer=None,
                     transaction_id, client_mac, reason, details
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
-                    time.time(), interface, event, dhcp_message, peer,
-                    transaction_id, client_mac.upper() if client_mac else None,
-                    reason, json.dumps(details if details is not None else {}),
+                    time.time(),
+                    interface,
+                    event,
+                    dhcp_message,
+                    peer,
+                    transaction_id,
+                    client_mac.upper() if client_mac else None,
+                    reason,
+                    json.dumps(details if details is not None else {}),
                 ),
             )
     finally:
         disconnect_from_db(conn)
 
 
-def get_dhcp_logs(*, client_mac=None, event=None, transaction_id=None,
-                  interface=None, limit=None, offset=0):
+def get_dhcp_logs(
+    *,
+    client_mac=None,
+    event=None,
+    transaction_id=None,
+    interface=None,
+    limit=None,
+    offset=0,
+):
     clauses = []
     params = []
     for column, value in (
@@ -74,16 +96,19 @@ def get_dhcp_logs(*, client_mac=None, event=None, transaction_id=None,
                 "SELECT COUNT(*) FROM dhcplogs" + where, params
             ).fetchone()[0]
             rows = conn.execute(
-                "SELECT * FROM dhcplogs" + where
+                "SELECT * FROM dhcplogs"
+                + where
                 + " ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?",
                 params + [limit if limit is not None else -1, offset],
             ).fetchall()
         logs = []
         for row in rows:
             item = dict(row)
-            item["timestamp"] = datetime.fromtimestamp(
-                item["timestamp"]
-            ).astimezone().isoformat(timespec="milliseconds")
+            item["timestamp"] = (
+                datetime.fromtimestamp(item["timestamp"])
+                .astimezone()
+                .isoformat(timespec="milliseconds")
+            )
             item["details"] = json.loads(item["details"])
             logs.append(item)
         return {"logs": logs, "total": total, "limit": limit, "offset": offset}
