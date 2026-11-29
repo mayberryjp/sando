@@ -86,9 +86,7 @@ class LocalhostsDatabaseTests(unittest.TestCase):
 
         with patch("src.database.localhosts.connect_to_db", return_value=conn), patch(
             "src.database.localhosts.disconnect_from_db"
-        ), patch(
-            "src.database.localhosts.get_config_settings", return_value={}
-        ):
+        ), patch("src.database.localhosts.get_config_settings", return_value={}):
             result = localhosts.get_localhosts_all()
 
         self.assertIn("last_seen", conn.cursor_instance.query)
@@ -377,7 +375,9 @@ class DockerHostTests(unittest.TestCase):
             {"LocalNetworks": "{}"},
             {"LocalNetworks": '[{"router": "192.0.2.1"}]'},
             {"LocalNetworks": '[{"cidr": "invalid"}]'},
-            {"LocalNetworks": '[{"cidr": "192.0.2.0/24", "firewall_interface_name": 1}]'},
+            {
+                "LocalNetworks": '[{"cidr": "192.0.2.0/24", "firewall_interface_name": 1}]'
+            },
         ]:
             with self.subTest(config=config), patch(
                 "src.database.configuration.log_error"
@@ -392,9 +392,7 @@ class DockerHostTests(unittest.TestCase):
                     (localhosts.get_localhost, ("192.0.2.40",)),
                     (localhosts.get_localhost_as_dict, ("192.0.2.40",)),
                 ]:
-                    with self.assertRaises(
-                        (sqlite3.OperationalError, ValueError)
-                    ):
+                    with self.assertRaises((sqlite3.OperationalError, ValueError)):
                         reader(*args)
 
     def test_dropdown_only_returns_linux_and_windows_servers(self):

@@ -5,7 +5,7 @@ import time
 from queue import Queue
 
 from src.const import CONST_COLLECTOR_LISTEN_ADDRESS, CONST_COLLECTOR_LISTEN_PORT
-from src.utils.flow_collector import run_flow_collector, write_new_flow_to_csv as write_new_flow_to_csv
+from src.utils.flow_collector import run_flow_collector, write_new_flow_to_csv as write_new_flow_to_csv  # noqa: F401 - compatibility re-export
 
 COLLECTOR_LISTEN_ADDRESS = os.getenv(
     "COLLECTOR_LISTEN_ADDRESS", CONST_COLLECTOR_LISTEN_ADDRESS

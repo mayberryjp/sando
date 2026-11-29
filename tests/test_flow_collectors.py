@@ -10,11 +10,12 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import pytz
 from bottle import Bottle
 
 from src import const
@@ -24,12 +25,16 @@ from src.database.geolocation import get_all_geolocations, get_country_by_ip_int
 from src.database.ipasn import get_asn_for_ip, insert_asn_records_batch
 from src.database.newflows import get_new_flows
 from src.database.reputation import get_all_reputation_records, insert_reputation
+from src.database.senderstats import (
+    delete_aged_sender_stats, get_sender_stats, get_sender_stats_hour, update_sender_stats,
+)
 from src.detect.detect_geolocation_flows import detect_geolocation_flows
 from src.detect.detect_reputation_flows import detect_reputation_flows
 from src.integrations import geolocation, ipasn, reputation
 from src.processes import ipfix as ipfix_process
 from src.processes.watchdog import required_processes
 from src.routers.explore import setup_explore_routes
+from src.routers.senderstats import setup_senderstats_routes
 from src.utils.detections import process_data
 from src.utils.flow_collector import process_flow_batch, run_flow_collector
 from src.utils.ipfix import IPFIXDecoder
@@ -83,6 +88,7 @@ class FlowCollectorTests(unittest.TestCase):
             "allflows": const.CONST_CREATE_ALLFLOWS_SQL,
             "localhosts": const.CONST_CREATE_LOCALHOSTS_SQL,
             "trafficstats": const.CONST_CREATE_TRAFFICSTATS_SQL,
+            "senderstats": const.CONST_CREATE_SENDERSTATS_SQL,
             "ignorelist": const.CONST_CREATE_IGNORELIST_SQL,
             "geolocation": const.CONST_CREATE_GEOLOCATION_SQL,
             "ipasn": const.CONST_CREATE_IPASN_SQL,
@@ -144,6 +150,12 @@ class FlowCollectorTests(unittest.TestCase):
         self.assertEqual((metrics["LastPackets"], metrics["LastFlows"], metrics["LastBytes"]), (2, 1, 200))
         self.assertEqual(metrics["LastFlowSeen"], last_seen)
         self.assertEqual(metrics["TotalPackets"], 5)
+        self.assertEqual(
+            self.query("senderstats",
+                       "SELECT sender_ip, collector, packet_count, flow_count, error_count "
+                       "FROM senderstats ORDER BY collector"),
+            [("192.0.2.1", "ipfix", 1, 1, 0), ("192.0.2.1", "netflow", 1, 1, 0)],
+        )
 
     def test_atomic_metrics_with_concurrent_updates(self):
         def update(source):
@@ -172,6 +184,177 @@ class FlowCollectorTests(unittest.TestCase):
             )
         error.assert_called_once()
         self.assertEqual(len(get_new_flows()), 1)
+        self.assertEqual(
+            self.query("senderstats", "SELECT packet_count, flow_count, error_count FROM senderstats"),
+            [(1, 1, 1)],
+        )
+
+    def test_sender_statistics_use_arrival_hour_and_exporter_ip_not_flow_source(self):
+        hour = get_sender_stats_hour(time.time())
+        template = make_message(make_template(IPV4_FIELDS))
+        flows = make_message(make_set(256, make_record() * 2))
+        decoder = IPFIXDecoder()
+        with patch("src.database.senderstats.time.time", return_value=hour + 60):
+            process_flow_batch(
+                [(template, ("10.0.20.4", 1), hour - 1),
+                 (flows, ("10.0.20.4", 1), hour),
+                 (template, ("10.0.20.4", 2), hour + 1),
+                 (flows, ("10.0.20.4", 2), hour + 2),
+                 (template, ("10.0.20.0", 1), hour + 3),
+                 (flows, ("10.0.20.0", 1), hour + 4)],
+                decoder.parse_packet, "IPFIX", "ipfix", self.config, [],
+            )
+        self.assertEqual(
+            self.query("senderstats",
+                       "SELECT sender_ip, timestamp, packet_count, flow_count, error_count "
+                       "FROM senderstats ORDER BY sender_ip, timestamp"),
+            [("10.0.20.0", hour, 2, 2, 0),
+             ("10.0.20.4", hour - 3600, 1, 0, 0),
+             ("10.0.20.4", hour, 3, 4, 0)],
+        )
+
+    def test_sender_database_failure_is_logged_without_dropping_flows(self):
+        with patch("src.database.senderstats.connect_to_db", return_value=None), patch(
+            "src.utils.flow_collector.log_error"
+        ) as error:
+            self.ingest("netflow")
+        self.assertEqual(len(get_new_flows()), 1)
+        error.assert_called_once()
+
+    def test_sender_retention_keeps_exactly_100_hours_and_purges_idle_data(self):
+        hour = get_sender_stats_hour(time.time())
+        stats = {
+            ("10.0.20.4", hour - i * 3600):
+                {"packet_count": 1, "flow_count": 2, "error_count": 0}
+            for i in range(101)
+        }
+        with patch("src.database.senderstats.time.time", return_value=hour):
+            update_sender_stats(stats, "netflow")
+            self.assertEqual(
+                self.query("senderstats", "SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM senderstats"),
+                [(100, hour - 99 * 3600, hour)],
+            )
+            update_sender_stats({("10.0.20.4", hour): stats[("10.0.20.4", hour)]}, "netflow")
+        with patch("src.database.senderstats.time.time", return_value=hour + 3600):
+            # An expired queued datagram must not recreate an old bucket.
+            update_sender_stats({("10.0.20.4", hour - 100 * 3600): stats[("10.0.20.4", hour)]}, "netflow")
+            self.assertEqual(len(get_sender_stats()["stats"]), 99)
+            self.assertEqual(
+                self.query("senderstats", "SELECT packet_count, flow_count FROM senderstats WHERE timestamp = ?", (hour,)),
+                [(2, 4)],
+            )
+        with patch("src.database.senderstats.time.time", return_value=hour + 100 * 3600):
+            self.assertEqual(get_sender_stats(), {"stats": []})
+            self.assertEqual(self.query("senderstats", "SELECT COUNT(*) FROM senderstats"), [(0,)])
+        with patch("src.database.senderstats.time.time", return_value=hour):
+            update_sender_stats({("10.0.20.4", hour): stats[("10.0.20.4", hour)]}, "netflow")
+        with patch("src.database.senderstats.time.time", return_value=hour + 100 * 3600):
+            delete_aged_sender_stats()
+        self.assertEqual(self.query("senderstats", "SELECT COUNT(*) FROM senderstats"), [(0,)])
+
+    def sender_api_get(self, query=""):
+        app = Bottle()
+        setup_senderstats_routes(app)
+        statuses = []
+        body = b"".join(app({
+            "REQUEST_METHOD": "GET", "PATH_INFO": "/api/senderstats",
+            "QUERY_STRING": query,
+            "SERVER_NAME": "localhost", "SERVER_PORT": "80",
+            "SERVER_PROTOCOL": "HTTP/1.1", "wsgi.url_scheme": "http",
+            "wsgi.input": BytesIO(), "wsgi.errors": BytesIO(),
+        }, lambda status, headers, exc_info=None: statuses.append(status)))
+        return int(statuses[0].split()[0]), json.loads(body)
+
+    def test_sender_api_shape_filters_and_sparse_error_only_hours(self):
+        hour = get_sender_stats_hour(time.time())
+        with patch("src.database.senderstats.time.time", return_value=hour):
+            update_sender_stats({
+                ("10.0.20.4", hour): {"packet_count": 2, "flow_count": 5, "error_count": 1},
+                ("2001:db8::4", hour - 7200): {"packet_count": 0, "flow_count": 0, "error_count": 1},
+            }, "ipfix")
+            update_sender_stats({
+                ("10.0.20.4", hour): {"packet_count": 1, "flow_count": 3, "error_count": 0},
+            }, "netflow")
+            status, body = self.sender_api_get()
+            self.assertEqual(status, 200)
+            self.assertEqual(len(body["stats"]), 3)
+            self.assertEqual(
+                body["stats"][0],
+                {"sender_ip": "10.0.20.4", "collector": "ipfix",
+                 "timestamp": datetime.fromtimestamp(hour).astimezone().isoformat(timespec="seconds"),
+                 "packet_count": 2, "flow_count": 5, "error_count": 1},
+            )
+            self.assertEqual(len(self.sender_api_get("collector=ipfix")[1]["stats"]), 2)
+            self.assertEqual(len(self.sender_api_get("sender_ip=10.0.20.4")[1]["stats"]), 2)
+            self.assertEqual(
+                self.sender_api_get("sender_ip=2001:0db8::4&collector=ipfix")[1]["stats"],
+                [body["stats"][-1]],
+            )
+            self.assertEqual(self.sender_api_get("sender_ip=10.0.20.0")[1], {"stats": []})
+
+    def test_sender_api_invalid_queries_and_database_errors(self):
+        for query in ("sender_ip=bad", "sender_ip=", "collector=", "collector=v9"):
+            with self.subTest(query=query), patch(
+                "src.routers.senderstats.get_sender_stats"
+            ) as get_stats, patch("src.routers.senderstats.log_warn"):
+                status, body = self.sender_api_get(query)
+                self.assertEqual(status, 400)
+                self.assertIn("error", body)
+                get_stats.assert_not_called()
+        with patch("src.database.senderstats.connect_to_db", return_value=None), patch(
+            "src.routers.senderstats.log_error"
+        ) as error:
+            status, body = self.sender_api_get()
+        self.assertEqual(status, 500)
+        self.assertIn("error", body)
+        error.assert_called_once()
+
+    def test_sender_buckets_retention_and_api_use_container_timezone(self):
+        packet = make_netflow_packet()
+        for container_tz, received_time, expected_timestamp in (
+            (timezone(timedelta(hours=9)), "2026-11-30T00:20:00+00:00",
+             "2026-11-30T09:00:00+09:00"),
+            (timezone(timedelta(hours=5.5)), "2026-11-30T00:20:00+00:00",
+             "2026-11-30T05:00:00+05:30"),
+            (pytz.timezone("America/New_York"), "2026-11-01T05:20:00+00:00",
+             "2026-11-01T01:00:00-04:00"),
+            (pytz.timezone("America/New_York"), "2026-11-01T06:20:00+00:00",
+             "2026-11-01T01:00:00-05:00"),
+        ):
+            received_at = datetime.fromisoformat(received_time).timestamp()
+
+            def local_datetime(timestamp):
+                local = datetime.fromtimestamp(timestamp, container_tz)
+                return Mock(wraps=local, astimezone=Mock(return_value=local))
+
+            with self.subTest(timestamp=expected_timestamp), patch(
+                "src.database.senderstats.datetime"
+            ) as clock, patch(
+                "src.database.senderstats.time.time", return_value=received_at
+            ):
+                clock.fromtimestamp.side_effect = local_datetime
+                hour = get_sender_stats_hour(received_at)
+                self.assertEqual(hour, datetime.fromisoformat(expected_timestamp).timestamp())
+                cutoff = hour - 99 * 3600
+                with closing(sqlite3.connect(self.mapping["senderstats"])) as conn, conn:
+                    conn.execute("DELETE FROM senderstats")
+                    conn.executemany(
+                        "INSERT INTO senderstats (sender_ip, collector, timestamp) VALUES (?, 'netflow', ?)",
+                        [("10.0.20.4", cutoff), ("10.0.20.4", cutoff - 3600)],
+                    )
+                process_flow_batch(
+                    [(packet, ("10.0.20.4", 1), received_at)],
+                    parse_netflow_v5_packet, "NetFlow v5", "netflow", self.config, [],
+                )
+                self.assertEqual(
+                    self.query("senderstats", "SELECT timestamp FROM senderstats ORDER BY timestamp"),
+                    [(cutoff,), (hour,)],
+                )
+                status, body = self.sender_api_get()
+                self.assertEqual(status, 200)
+                self.assertEqual(body["stats"][0]["timestamp"], expected_timestamp)
+                self.assertEqual(body["stats"][0]["packet_count"], 1)
+                self.assertEqual(body["stats"][0]["flow_count"], 1)
 
     def test_netcontrol_export_times_and_receipt_survive_shared_storage_and_processing(self):
         start_ms, end_ms, received_at = 1700000000123, 1700000005456, 1700000060
@@ -392,6 +575,12 @@ class FlowCollectorTests(unittest.TestCase):
                 time.sleep(0.05)
             self.assertEqual(rows, [(5, 500), (90, 9000)])
             self.assertEqual(get_config_settings()["TotalFlows"], 32)
+            self.assertEqual(
+                self.query("senderstats",
+                           "SELECT sender_ip, collector, packet_count, flow_count FROM senderstats "
+                           "ORDER BY collector"),
+                [("127.0.0.1", "ipfix", 2, 31), ("127.0.0.1", "netflow", 1, 1)],
+            )
             self.assertTrue(all(process.is_alive() for process in processes))
         finally:
             stop_event.set()

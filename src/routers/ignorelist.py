@@ -1,5 +1,6 @@
 import json
 import logging
+import sqlite3
 
 from bottle import Bottle, request, response
 
@@ -8,6 +9,7 @@ from src.database.ignorelist import (
     delete_stale_ignorelist_entries,
     get_ignorelist_for_ip,
     get_ignorelist_snapshot,
+    get_stale_ignorelist_entries,
     insert_ignorelist_entry,
 )
 from src.utils.locallogging import log_error, log_info
@@ -133,6 +135,17 @@ def setup_ignorelist_routes(app):
                 log_error(logger, f"[ERROR] Error adding ignorelist entry: {e}")
                 response.status = 500
                 return {"error": str(e)}
+
+    @app.get("/api/ignorelist/stale")
+    def get_stale_ignorelist():
+        logger = logging.getLogger(__name__)
+        response.content_type = "application/json"
+        try:
+            return json.dumps(get_stale_ignorelist_entries())
+        except sqlite3.Error as error:
+            log_error(logger, f"[ERROR] Failed to fetch stale ignorelist entries: {error}")
+            response.status = 500
+            return {"error": "Failed to fetch stale ignorelist entries"}
 
     @app.route("/api/ignorelist/stale", method=["DELETE"])
     def delete_stale_ignorelist():

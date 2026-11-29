@@ -9,6 +9,7 @@ from datetime import datetime
 
 from src.const import CONST_SITE, IS_CONTAINER
 from src.detached import get_config_settings_detached, insert_action_detached
+from src.utils.synthetic_context import fail_synthetic, is_synthetic
 
 if IS_CONTAINER:
     SITE = os.getenv("SITE", CONST_SITE)
@@ -34,6 +35,8 @@ def write_daily_log(logger, message, config_dict):
 
 def log_info(logger, message):
     """Log a message and print it to the console with timestamp."""
+    if is_synthetic():
+        return
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     script_name = os.path.basename(sys.argv[0])
     formatted_message = f"[{timestamp}] {script_name} {message}"
@@ -59,6 +62,7 @@ def log_error(logger, message):
     Log an error message and optionally report it to the cloud API, excluding specified messages.
     Also writes to the daily log file if enabled.
     """
+    fail_synthetic(message)
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
     script_name = os.path.basename(sys.argv[0])
     tb = traceback.extract_tb(sys.exc_info()[2])

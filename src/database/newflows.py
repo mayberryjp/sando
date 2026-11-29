@@ -1,9 +1,20 @@
+import json
 import logging
 import sqlite3
+import time
 from datetime import datetime
 
+from src.const import CONST_SYNTHETICS_RETENTION_HOURS
 from src.database.core import connect_to_db, disconnect_from_db
 from src.utils.locallogging import log_error, log_info
+
+
+class SyntheticFlowRow(list):
+    """Keep the detector's twelve-column layout; provenance is not a flow tag."""
+
+    def __init__(self, values, probe_id):
+        super().__init__(values)
+        self.probe_id = probe_id
 
 
 def get_new_flows(clear=False):
@@ -11,8 +22,8 @@ def get_new_flows(clear=False):
     Retrieve all records from the flows table in the newflows database.
 
     Args:
-        clear (bool): If True, delete the returned rows in the same transaction
-            so flows written concurrently by the collector are never lost.
+        clear (bool): If True, delete returned real rows in the same transaction.
+            Synthetic rows remain pending until successful pipeline completion.
 
     Returns:
         list: A list of lists containing all flow records,
@@ -38,6 +49,15 @@ def get_new_flows(clear=False):
         try:
             cursor.execute("SELECT * FROM newflows")
             rows = cursor.fetchall()
+            cutoff = (int(time.time()) // 3600 - CONST_SYNTHETICS_RETENTION_HOURS + 1) * 3600
+            cursor.execute(
+                "SELECT probe_id, record FROM synthetic_newflows WHERE sent_hour >= ?",
+                (cutoff,),
+            )
+            synthetic_rows = [
+                SyntheticFlowRow(json.loads(record), probe_id)
+                for probe_id, record in cursor.fetchall()
+            ]
             if clear:
                 cursor.execute("DELETE FROM newflows")
                 cursor.execute("COMMIT")
@@ -47,7 +67,7 @@ def get_new_flows(clear=False):
             raise
 
         # Convert tuple rows to lists
-        rows = [list(row) for row in rows]
+        rows = [list(row) for row in rows] + synthetic_rows
 
         log_info(
             logger, f"[INFO] Retrieved {len(rows)} flow records from newflows database"
@@ -77,6 +97,22 @@ def update_new_flows(records):
 
     try:
         with conn:
+            synthetic = [r for r in records if "_synthetic_probe" in r]
+            records = [r for r in records if "_synthetic_probe" not in r]
+            conn.executemany(
+                "INSERT OR IGNORE INTO synthetic_newflows(probe_id, sent_hour, record) VALUES (?, ?, ?)",
+                [
+                    (r["_synthetic_probe"][0], r["_synthetic_probe"][1], json.dumps([
+                        r["src_ip"], r["dst_ip"], r["src_port"], r["dst_port"],
+                        r["protocol"], r["packets"], r["bytes"],
+                        r.get("flow_start") or datetime.fromtimestamp(r["start_time"]).strftime("%Y-%m-%d %H:%M:%S"),
+                        r.get("flow_end") or datetime.fromtimestamp(r["end_time"]).strftime("%Y-%m-%d %H:%M:%S"),
+                        datetime.fromtimestamp(r["last_seen"]).strftime("%Y-%m-%d %H:%M:%S"),
+                        1, r["tags"],
+                    ]))
+                    for r in synthetic
+                ],
+            )
             conn.executemany(
                 """
         INSERT INTO newflows (
@@ -108,5 +144,16 @@ def update_new_flows(records):
                     for r in records
                 ],
             )
+    finally:
+        disconnect_from_db(conn)
+
+
+def delete_synthetic_flow(probe_id):
+    conn = connect_to_db("newflows")
+    if conn is None:
+        raise sqlite3.OperationalError("Newflows database is not ready")
+    try:
+        with conn:
+            conn.execute("DELETE FROM synthetic_newflows WHERE probe_id = ?", (probe_id,))
     finally:
         disconnect_from_db(conn)

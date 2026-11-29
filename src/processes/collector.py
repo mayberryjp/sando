@@ -24,6 +24,8 @@ from src.const import (
     CONST_CREATE_NEWFLOWS_SQL,
     CONST_CREATE_REPUTATIONLIST_SQL,
     CONST_CREATE_SERVICES_SQL,
+    CONST_CREATE_SENDERSTATS_SQL,
+    CONST_CREATE_SYNTHETICS_SQL,
     CONST_CREATE_TORNODES_SQL,
     CONST_CREATE_TRAFFICSTATS_SQL,
     CONST_DATABASE_SCHEMA_VERSION,
@@ -47,6 +49,7 @@ from src.database.core import (
     delete_all_records,
 )
 from src.database.customtags import import_custom_tags
+from src.database.synthetics import delete_aged_synthetics
 from src.database.ignorelist import (
     import_ignorelists,
     whitelist_approved_dns_servers,
@@ -68,7 +71,6 @@ def main():
     logger = logging.getLogger(__name__)
 
     site_config_path = os.path.join("/database/", f"{SITE}.py")
-    database_path = os.path.join("/database/", CONST_CONFIGURATION_DB)
     schema_file_path = os.path.join(parent_dir, "/database", "database.schema")
 
     if not os.path.exists(CONST_CONFIGURATION_DB):
@@ -122,6 +124,8 @@ def main():
     create_table(CONST_CREATE_IGNORELIST_SQL, "ignorelist")
     create_table(CONST_CREATE_CUSTOMTAGS_SQL, "customtags")
     create_table(CONST_CREATE_TRAFFICSTATS_SQL, "trafficstats")
+    create_table(CONST_CREATE_SENDERSTATS_SQL, "senderstats")
+    create_table(CONST_CREATE_SYNTHETICS_SQL, "synthetics")
     create_table(CONST_CREATE_ALERTS_SQL, "alerts")
     create_table(CONST_CREATE_ALLFLOWS_SQL, "allflows")
     create_table(CONST_CREATE_NEWFLOWS_SQL, "newflows")
@@ -135,6 +139,7 @@ def main():
     create_table(CONST_CREATE_DNSKEYVALUE_SQL, "dnskeyvalue")
     create_table(CONST_CREATE_DBPERFORMANCE_SQL, "dbperformance")
     create_table(CONST_CREATE_DHCPLOGS_SQL, "dhcplogs")
+    delete_aged_synthetics()
 
     # Seed default config values on every startup — INSERT OR IGNORE is safe for existing installs.
     # This also backfills any new keys added in upgrades.

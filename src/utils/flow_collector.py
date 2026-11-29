@@ -19,6 +19,8 @@ from src.database.configuration import (
 from src.database.ignorelist import get_ignorelist
 from src.database.localhosts import update_localhost_stats
 from src.database.newflows import update_new_flows
+from src.database.senderstats import get_sender_stats_hour, update_sender_stats
+from src.database.synthetics import identify_probes
 from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.network import calculate_broadcast
 from src.utils.tags import apply_tags
@@ -59,18 +61,37 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
     ip_stats = {}
     total_packets = total_bytes = 0
     datagram_count = 0
+    sender_stats = {}
     for packet in packets:
         datagram_count += 1
+        received_at = packet[2] if len(packet) > 2 else time.time()
+        hour = get_sender_stats_hour(received_at)
+        sender_ip = str(ipaddress.ip_address(packet[1][0]))
         try:
             decoded = parse_packet(*packet)
         except (ValueError, struct.error) as exc:
+            counts = sender_stats.setdefault(
+                (sender_ip, hour),
+                {"packet_count": 0, "flow_count": 0, "error_count": 0},
+            )
+            counts["error_count"] += 1
             log_warn(logger, f"[WARN] Invalid {name} packet from {packet[1]}: {exc}")
             continue
-        for record in decoded:
+        real_count = 0
+        synthetic_count = 0
+        probes = identify_probes(source, packet[1], decoded)
+        for record, probe in zip(decoded, probes):
             record = apply_tags(
                 record, ignorelist, broadcast_addresses, tag_entries,
                 config_dict, CONST_LINK_LOCAL_RANGE,
             )
+            if probe is not None:
+                synthetic_count += 1
+                if not probe[2]:
+                    record["_synthetic_probe"] = probe
+                    records.append(record)
+                continue
+            real_count += 1
             if int(config_dict.get("WriteNewFlowsToCsv", 0)) == 1:
                 filename = "/database/ipfix_newflows.csv" if source == "ipfix" else "/database/newflows.csv"
                 write_new_flow_to_csv(record, filename)
@@ -84,9 +105,21 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
                 )
                 stats[f"{direction}_packets"] += record["packets"]
                 stats[f"{direction}_bytes"] += record["bytes"]
+        if not synthetic_count or real_count:
+            counts = sender_stats.setdefault(
+                (sender_ip, hour),
+                {"packet_count": 0, "flow_count": 0, "error_count": 0},
+            )
+            counts["packet_count"] += 1
+            counts["flow_count"] += real_count
 
+    try:
+        update_sender_stats(sender_stats, source)
+    except sqlite3.Error as exc:
+        log_error(logger, f"[ERROR] Failed to update {name} sender statistics: {exc}")
     update_new_flows(records)
-    if not update_flow_metrics(total_packets, len(records), total_bytes, source=source):
+    real_flow_count = sum("_synthetic_probe" not in record for record in records)
+    if not update_flow_metrics(total_packets, real_flow_count, total_bytes, source=source):
         log_error(logger, f"[ERROR] Failed to update {name} metrics")
     for ip, stats in ip_stats.items():
         address = ipaddress.ip_address(ip)

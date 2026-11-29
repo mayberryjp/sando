@@ -7,6 +7,7 @@ from src.database.localhosts import get_localhosts, insert_localhost_basic
 from src.notifications.core import handle_alert
 from src.utils.locallogging import log_error, log_info
 from src.utils.network import is_ip_in_range
+from src.utils.synthetic_context import is_synthetic
 
 
 def update_local_hosts(rows, config_dict):
@@ -40,16 +41,18 @@ def update_local_hosts(rows, config_dict):
                 if is_local and ip_address not in existing_localhosts:
                     # Add the new IP to localhosts.db
                     original_flow = json.dumps(row)  # Encode the original flow as JSON
-                    insert_localhost_basic(ip_address, original_flow)
+                    if not is_synthetic():
+                        insert_localhost_basic(ip_address, original_flow)
 
                     existing_localhosts.add(ip_address)  # Add to in-memory set
                     log_info(
                         logger, f"[INFO] Added new IP to localhosts.db: {ip_address}"
                     )
 
-                    insert_action(
-                        f"New host detected: Assign a description and category for {ip_address}"
-                    )
+                    if not is_synthetic():
+                        insert_action(
+                            f"New host detected: Assign a description and category for {ip_address}"
+                        )
 
                     message = f"New Host Detected: {ip_address}"
 

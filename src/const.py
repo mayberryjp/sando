@@ -28,12 +28,19 @@ CONST_REPUTATIONLIST_DB = "/database/reputationlist.db"
 CONST_SERVICES_DB = "/database/services.db"
 CONST_TORNODES_DB = "/database/tornodes.db"
 CONST_TRAFFICSTATS_DB = "/database/trafficstats.db"
+CONST_SENDERSTATS_DB = "/database/senderstats.db"
+CONST_SENDERSTATS_RETENTION_HOURS = 100
+CONST_SYNTHETICS_DB = "/database/synthetics.db"
+CONST_SYNTHETICS_RETENTION_HOURS = 100
+CONST_SYNTHETICS_INTERVAL = 6
 # CONST_TEST_SOURCE_DB = ['/database/test_source_1.db','/database/test_source_2.db']
 TABLE_DB_MAP = {
     "localhosts": CONST_LOCALHOSTS_DB,
     "alerts": CONST_ALERTS_DB,
     "actions": CONST_ACTIONS_DB,
     "trafficstats": CONST_TRAFFICSTATS_DB,
+    "senderstats": CONST_SENDERSTATS_DB,
+    "synthetics": CONST_SYNTHETICS_DB,
     "configuration": CONST_CONFIGURATION_DB,
     "allflows": CONST_ALLFLOWS_DB,
     "customtags": CONST_CUSTOMTAGS_DB,
@@ -141,7 +148,48 @@ CONST_CREATE_NEWFLOWS_SQL = """
         times_seen INTEGER,
         tags TEXT,
         PRIMARY KEY (src_ip, dst_ip, src_port, dst_port, protocol)
-    )"""
+    );
+    CREATE TABLE IF NOT EXISTS synthetic_newflows (
+        probe_id TEXT PRIMARY KEY,
+        sent_hour INTEGER NOT NULL,
+        record TEXT NOT NULL
+    );
+    """
+
+CONST_CREATE_SYNTHETICS_SQL = """
+    CREATE TABLE IF NOT EXISTS synthetics (
+        protocol TEXT NOT NULL,
+        hour INTEGER NOT NULL,
+        sent INTEGER NOT NULL DEFAULT 0,
+        processed INTEGER NOT NULL DEFAULT 0,
+        loss_pct REAL GENERATED ALWAYS AS (
+            100.0 * (sent - processed) / NULLIF(sent, 0)
+        ) VIRTUAL,
+        latency_sum_ms REAL NOT NULL DEFAULT 0,
+        latency_min_ms REAL,
+        latency_max_ms REAL,
+        PRIMARY KEY (protocol, hour)
+    );
+    CREATE TABLE IF NOT EXISTS synthetic_probes (
+        probe_id TEXT PRIMARY KEY,
+        collector TEXT NOT NULL,
+        exporter_ip TEXT NOT NULL,
+        exporter_port INTEGER NOT NULL,
+        src_ip TEXT NOT NULL,
+        dst_ip TEXT NOT NULL,
+        src_port INTEGER NOT NULL,
+        dst_port INTEGER NOT NULL,
+        protocol INTEGER NOT NULL,
+        sent_ns INTEGER NOT NULL,
+        sent_hour INTEGER NOT NULL,
+        sent_confirmed INTEGER NOT NULL DEFAULT 0,
+        completed_ns INTEGER,
+        completed INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (collector, exporter_ip, exporter_port,
+                src_ip, dst_ip, src_port, dst_port, protocol)
+    );
+    CREATE INDEX IF NOT EXISTS idx_synthetic_probes_hour ON synthetic_probes(sent_hour);
+    """
 
 CONST_CREATE_SERVICES_SQL = """
     CREATE TABLE IF NOT EXISTS services (
@@ -320,6 +368,19 @@ CONST_CREATE_TRAFFICSTATS_SQL = """
     );
     CREATE INDEX IF NOT EXISTS idx_trafficstats_ip_address ON trafficstats(ip_address);"""
 
+CONST_CREATE_SENDERSTATS_SQL = """
+    CREATE TABLE IF NOT EXISTS senderstats (
+        sender_ip TEXT NOT NULL,
+        collector TEXT NOT NULL CHECK (collector IN ('netflow', 'ipfix')),
+        timestamp INTEGER NOT NULL,
+        packet_count INTEGER NOT NULL DEFAULT 0,
+        flow_count INTEGER NOT NULL DEFAULT 0,
+        error_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (sender_ip, collector, timestamp)
+    );
+    CREATE INDEX IF NOT EXISTS idx_senderstats_timestamp ON senderstats(timestamp);
+"""
+
 CONST_CREATE_REPUTATIONLIST_SQL = """
     CREATE TABLE IF NOT EXISTS reputationlist (
         network TEXT PRIMARY KEY,
@@ -401,6 +462,7 @@ CONST_INSTALL_CONFIGS = [
     ("ScheduleProcessor", "1"),
     ("StartCollector", "1"),
     ("StartIpfixCollector", "1"),
+    ("StartSynthetics", "1"),
     ("CleanNewFlows", "1"),
     ("DeadConnectionDetection", "0"),
     ("IgnoreListEntries", "[]"),

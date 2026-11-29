@@ -5,7 +5,11 @@ import math
 import sqlite3
 from typing import Optional
 
-from src.database.configuration import get_config_settings, get_local_networks, get_routers
+from src.database.configuration import (
+    get_config_settings,
+    get_local_networks,
+    get_routers,
+)
 from src.database.core import connect_to_db, disconnect_from_db
 from src.utils.locallogging import log_error, log_info, log_warn
 

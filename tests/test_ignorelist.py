@@ -514,6 +514,110 @@ class StaleIgnorelistTests(unittest.TestCase):
             logger_patch.start()
             self.addCleanup(logger_patch.stop)
 
+    def request_preview(self):
+        app = Bottle()
+        setup_ignorelist_routes(app)
+        statuses = []
+        body = b"".join(app({
+            "REQUEST_METHOD": "GET", "PATH_INFO": "/api/ignorelist/stale",
+            "SERVER_NAME": "localhost", "SERVER_PORT": "80",
+            "SERVER_PROTOCOL": "HTTP/1.1", "wsgi.url_scheme": "http",
+            "wsgi.input": BytesIO(), "wsgi.errors": BytesIO(),
+        }, lambda status, headers, exc_info=None: statuses.append(status)))
+        return int(statuses[0].split()[0]), json.loads(body)
+
+    def test_preview_returns_cleanup_candidates_without_mutating_history_or_policy(self):
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
+            entries_path = Path(directory) / "ignorelist.db"
+            flows_path = Path(directory) / "flows.db"
+            entries = sqlite3.connect(entries_path)
+            flows = sqlite3.connect(flows_path)
+            cleanup.callback(entries.close)
+            cleanup.callback(flows.close)
+            entries.executescript(CONST_CREATE_IGNORELIST_SQL)
+            flows.execute("CREATE TABLE allflows (tags TEXT, last_seen TEXT)")
+            identifiers = (
+                "old", "unseen", "unknown", "recent", "mixed", "invalid",
+                "prefix", "prefix_long",
+            )
+            entries.executemany(
+                """INSERT INTO ignorelist (
+                    ignorelist_id, ignorelist_src_ip, ignorelist_dst_ip,
+                    ignorelist_dst_port, ignorelist_protocol, ignorelist_enabled,
+                    ignorelist_added, ignorelist_insert_date
+                ) VALUES (?, '10.0.20.4', '*', 0, 1, ?, NULL, '2026-10-01 08:00:00')""",
+                [(name, 0 if name == "old" else 1) for name in identifiers],
+            )
+            for tag, modifier in (
+                (" IgnoreList_old ;IgnoreList_prefix;Other;", "-40 days"),
+                ("IgnoreList_old", "-31 days"),
+                ("IgnoreList_recent", "-40 days"),
+                ("IgnoreList_recent", "-1 day"),
+                ("IgnoreList_prefix_long", "-1 day"),
+                ("IgnoreList_mixed", "-31 days"),
+            ):
+                flows.execute(
+                    "INSERT INTO allflows VALUES (?, datetime('now', 'localtime', ?))",
+                    (tag, modifier),
+                )
+            flows.executemany("INSERT INTO allflows VALUES (?, ?)", [
+                ("IgnoreList_unknown", None),
+                ("IgnoreList_mixed", None),
+                ("IgnoreList_invalid", "invalid"),
+                ("IgnoreList_unseen_long", "2026-11-30 08:00:00"),
+            ])
+            entries.commit()
+            flows.commit()
+            original_entries = entries.execute("SELECT * FROM ignorelist").fetchall()
+            original_flows = flows.execute("SELECT * FROM allflows").fetchall()
+            revision = entries.execute("SELECT token FROM ignorelist_revision").fetchone()
+            with patch.dict("src.database.ignorelist.TABLE_DB_MAP", {
+                "ignorelist": str(entries_path), "allflows": str(flows_path),
+            }):
+                status, body = self.request_preview()
+                self.assertEqual(status, 200)
+                by_id = {row["ignorelist_id"]: row for row in body}
+                self.assertEqual(list(by_id), ["old", "prefix", "unknown", "unseen"])
+                self.assertEqual(by_id["old"], {
+                    "ignorelist_id": "old", "src_ip": "10.0.20.4", "dst_ip": "*",
+                    "dst_port": 0, "protocol": 1, "enabled": 0,
+                    "added": "2026-10-01 08:00:00",
+                    "last_seen": flows.execute(
+                        "SELECT last_seen FROM allflows WHERE tags = 'IgnoreList_old'"
+                    ).fetchone()[0],
+                    "reason": "inactive",
+                })
+                self.assertEqual(by_id["unknown"]["reason"], "unknown_last_seen")
+                self.assertEqual(by_id["unseen"]["reason"], "no_flow_history")
+                self.assertIsNone(by_id["unknown"]["last_seen"])
+                self.assertIsNone(by_id["unseen"]["last_seen"])
+                self.assertEqual(entries.execute("SELECT * FROM ignorelist").fetchall(), original_entries)
+                self.assertEqual(flows.execute("SELECT * FROM allflows").fetchall(), original_flows)
+                self.assertEqual(entries.execute("SELECT token FROM ignorelist_revision").fetchone(), revision)
+                self.assertEqual(delete_stale_ignorelist_entries(), len(body))
+                remaining = {row[0] for row in entries.execute("SELECT ignorelist_id FROM ignorelist")}
+                self.assertEqual(remaining, set(identifiers) - set(by_id))
+                self.assertEqual(self.request_preview(), (200, []))
+
+    def test_preview_database_failures_are_errors_not_empty_success(self):
+        with patch("src.database.ignorelist.connect_to_db", return_value=None):
+            status, body = self.request_preview()
+        self.assertEqual(status, 500)
+        self.assertIn("error", body)
+        with tempfile.TemporaryDirectory() as directory:
+            entries_path = Path(directory) / "ignorelist.db"
+            missing_path = Path(directory) / "missing.db"
+            with sqlite3.connect(entries_path) as conn:
+                conn.executescript(CONST_CREATE_IGNORELIST_SQL)
+            conn.close()
+            with patch.dict("src.database.ignorelist.TABLE_DB_MAP", {
+                "ignorelist": str(entries_path), "allflows": str(missing_path),
+            }):
+                status, body = self.request_preview()
+            self.assertEqual(status, 500)
+            self.assertIn("error", body)
+            self.assertFalse(missing_path.exists())
+
     def test_bulk_delete_uses_latest_exact_tag_and_deletes_null_last_seen(self):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
             flows_path = Path(directory) / "flows.db"

@@ -7,6 +7,8 @@ import requests
 
 from src.database.actions import insert_action
 from src.database.dhcplogs import delete_aged_dhcp_logs
+from src.database.senderstats import delete_aged_sender_stats
+from src.database.synthetics import delete_aged_synthetics
 from src.detached import insert_action_detached
 from src.utils.locallogging import log_error, log_info
 
@@ -17,6 +19,7 @@ required_processes = [
     "api",
     "collector",
     "ipfix",
+    "synthetics",
     "fetch",
     "sinkholedns",
     "dhcpserver",
@@ -132,4 +135,12 @@ if __name__ == "__main__":
             delete_aged_dhcp_logs()
         except sqlite3.Error as exc:
             log_error(logger, f"[ERROR] Failed to expire DHCP logs: {exc}")
+        try:
+            delete_aged_sender_stats()
+        except sqlite3.Error as exc:
+            log_error(logger, f"[ERROR] Failed to expire sender statistics: {exc}")
+        try:
+            delete_aged_synthetics()
+        except sqlite3.Error as exc:
+            log_error(logger, f"[ERROR] Failed to expire synthetic probes: {exc}")
         time.sleep(60)

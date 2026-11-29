@@ -5,6 +5,7 @@ from src.database.localhosts import get_localhost_by_ip
 from src.notifications.discord import send_discord_message
 from src.notifications.telegram import send_telegram_message
 from src.utils.locallogging import log_info, log_warn
+from src.utils.synthetic_context import is_synthetic
 
 
 def handle_alert(
@@ -35,6 +36,8 @@ def handle_alert(
     Returns:
         str: "insert", "update", or None based on the operation performed.
     """
+    if is_synthetic():
+        return None
     logger = logging.getLogger(__name__)
 
     # Get the detection level from the configuration

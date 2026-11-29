@@ -11,6 +11,51 @@ from src.database.core import connect_to_db, disconnect_from_db
 from src.utils.locallogging import log_error, log_info, log_warn
 
 
+_STALE_IGNORELIST_CTE = """
+    WITH RECURSIVE split_tags(last_seen, tag, rest) AS (
+        SELECT last_seen, '', tags || ';'
+        FROM flow_history.allflows
+        WHERE tags IS NOT NULL AND tags != ''
+        UNION ALL
+        SELECT last_seen, TRIM(substr(rest, 1, instr(rest, ';') - 1)),
+               substr(rest, instr(rest, ';') + 1)
+        FROM split_tags
+        WHERE rest != ''
+    ),
+    tag_history AS (
+        SELECT tag, COUNT(*) AS tag_count, COUNT(last_seen) AS seen_count,
+               COUNT(julianday(last_seen)) AS valid_count,
+               MAX(julianday(last_seen)) AS last_seen_jd
+        FROM split_tags
+        WHERE tag != ''
+        GROUP BY tag
+    ),
+    stale_entries AS (
+        SELECT i.ignorelist_id,
+               datetime(h.last_seen_jd) AS last_seen,
+               CASE
+                   WHEN h.tag IS NULL THEN 'no_flow_history'
+                   WHEN h.seen_count = 0 THEN 'unknown_last_seen'
+                   ELSE 'inactive'
+               END AS reason
+        FROM ignorelist AS i
+        LEFT JOIN tag_history AS h ON h.tag = 'IgnoreList_' || i.ignorelist_id
+        WHERE h.tag IS NULL OR h.seen_count = 0
+           OR (
+               h.last_seen_jd < julianday(datetime('now', 'localtime', '-30 days'))
+               AND h.tag_count = h.valid_count
+           )
+    )
+"""
+
+
+def _attach_flow_history(conn):
+    flows_path = Path(TABLE_DB_MAP["allflows"]).resolve()
+    if not flows_path.is_file():
+        raise sqlite3.OperationalError("Flow history database does not exist")
+    conn.execute("ATTACH DATABASE ? AS flow_history", (str(flows_path),))
+
+
 def get_ignorelist_snapshot(if_none_match=None):
     """Return (ETag, rows), with rows=None when the client's policy is current."""
     conn = connect_to_db("ignorelist")
@@ -215,6 +260,31 @@ def delete_ignorelist_entry(ignorelist_id):
             disconnect_from_db(conn)
 
 
+def get_stale_ignorelist_entries():
+    """Preview the existing tag-based cleanup without modifying rules or flows."""
+    conn = connect_to_db("ignorelist")
+    if conn is None:
+        raise sqlite3.OperationalError("Unable to connect to ignorelist database")
+    try:
+        _attach_flow_history(conn)
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            _STALE_IGNORELIST_CTE + """
+            SELECT i.ignorelist_id, i.ignorelist_src_ip AS src_ip,
+                   i.ignorelist_dst_ip AS dst_ip, i.ignorelist_dst_port AS dst_port,
+                   i.ignorelist_protocol AS protocol,
+                   COALESCE(i.ignorelist_added, i.ignorelist_insert_date) AS added,
+                   i.ignorelist_enabled AS enabled, s.last_seen, s.reason
+            FROM ignorelist AS i
+            JOIN stale_entries AS s ON s.ignorelist_id = i.ignorelist_id
+            ORDER BY i.ignorelist_id
+            """
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        disconnect_from_db(conn)
+
+
 def delete_stale_ignorelist_entries():
     """Delete entries with no last-seen date or all tagged flows over 30 days old.
 
@@ -228,38 +298,12 @@ def delete_stale_ignorelist_entries():
         if not conn:
             raise sqlite3.OperationalError("Unable to connect to ignorelist database")
 
-        flows_path = Path(TABLE_DB_MAP["allflows"]).resolve()
-        if not flows_path.is_file():
-            raise sqlite3.OperationalError("Flow history database does not exist")
-        conn.execute("ATTACH DATABASE ? AS flow_history", (str(flows_path),))
+        _attach_flow_history(conn)
         cursor = conn.cursor()
         cursor.execute(
-            """
-            WITH RECURSIVE split_tags(last_seen, tag, rest) AS (
-                SELECT last_seen, '', tags || ';'
-                FROM flow_history.allflows
-                WHERE tags IS NOT NULL AND tags != ''
-                UNION ALL
-                SELECT last_seen, TRIM(substr(rest, 1, instr(rest, ';') - 1)),
-                       substr(rest, instr(rest, ';') + 1)
-                FROM split_tags
-                WHERE rest != ''
-            )
+            _STALE_IGNORELIST_CTE + """
             DELETE FROM ignorelist
-            WHERE 'IgnoreList_' || ignorelist_id IN (
-                SELECT tag FROM split_tags
-                WHERE tag != ''
-                GROUP BY tag
-                HAVING COUNT(last_seen) = 0
-                    OR (
-                        MAX(julianday(last_seen)) < julianday(datetime('now', 'localtime', '-30 days'))
-                        AND COUNT(*) = COUNT(julianday(last_seen))
-                    )
-            )
-            OR NOT EXISTS (
-                SELECT 1 FROM split_tags
-                WHERE tag = 'IgnoreList_' || ignorelist.ignorelist_id
-            )
+            WHERE ignorelist_id IN (SELECT ignorelist_id FROM stale_entries)
             """
         )
         deleted_count = conn.execute("SELECT changes()").fetchone()[0]

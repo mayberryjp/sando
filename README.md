@@ -135,6 +135,49 @@ Results are ordered by `first_seen` descending, then `id` descending for stable
 ordering when timestamps match. Offset-based pages may shift if alerts are
 inserted or deleted between requests.
 
+### Flow receiver log
+
+`GET /api/senderstats` returns hourly receiver statistics from
+`/database/senderstats.db`:
+
+```json
+{
+  "stats": [{
+    "sender_ip": "10.0.20.4",
+    "collector": "ipfix",
+    "timestamp": "2026-11-30T06:00:00+09:00",
+    "packet_count": 12,
+    "flow_count": 240,
+    "error_count": 1
+  }]
+}
+```
+
+Each row is keyed by the UDP sender IP, collector (`netflow` for NetFlow v5 or
+`ipfix` for IPFIX v10), and arrival hour, not the source addresses inside flow
+records. Sender ports are combined. Timestamps mark hour boundaries in the
+container's local timezone (configured via `TZ`, for example `Asia/Tokyo`) and
+include the UTC offset. Results are newest first, then sorted by sender IP and
+collector. Buckets retain their Unix timestamps internally, so repeated local
+hours during daylight-saving changes remain distinct.
+`packet_count` counts successfully parsed UDP datagrams; `flow_count` counts
+decoded flow records, not the packets reported inside those flows.
+Well-formed template-only, options, or unknown-template IPFIX messages count as
+packets with zero decoded flows. Parser-rejected datagrams increment only
+`error_count`.
+
+Only hours with received datagrams are stored; inactive hours are not
+zero-filled. The current hour and previous 99 hours are retained. Older rows
+are purged on batch writes, API reads, and the watchdog's 60-second maintenance
+loop. Counts are persisted at the collector processing interval, using each
+datagram's original receipt time. The collector creates the database on startup
+for new and existing installations.
+
+Optional exact-match filters can be combined:
+`GET /api/senderstats?sender_ip=10.0.20.4&collector=ipfix`.
+Both IPv4 and IPv6 sender addresses are supported. Invalid IP addresses or
+collector values return HTTP `400`; database failures return `500`.
+
 ### Structured DHCP history
 
 `GET /api/dhcp/logs` returns structured DHCP server events in a JSON object:
@@ -394,6 +437,50 @@ IPv6 range integers are stored losslessly as fixed-width `v6:` hexadecimal text 
 
 Both collectors use `CollectorProcessingInterval`, `WriteNewFlowsToCsv`, and the same tags/detections. When CSV output is enabled, NetFlow writes `/database/newflows.csv` and IPFIX writes `/database/ipfix_newflows.csv` to avoid competing headers. Shared totals are updated transactionally; `LastPackets`, `LastFlows`, and `LastBytes` sum the latest independent interval from each collector.
 
+### Synthetic end-to-end flow health
+
+The supervised, watchdog-monitored `synthetics` worker sends **10 real UDP
+datagrams/minute to each enabled collector** (one every six seconds). Each
+datagram contains one varying, unique IPv4 flow; every IPFIX datagram includes
+its own template and data. `StartSynthetics=0` disables sends without stopping
+the worker. Collector transport overrides above are respected; wildcard
+bindings use loopback. No catch-up bursts are sent after worker stalls.
+
+`GET /api/synthetics` returns 100 container-local hourly buckets **per protocol** from
+`/database/synthetics.db`: `sent`, `processed`, `loss` (`sent - processed`, not a
+timeout), `loss_pct` (`100 * loss / sent`, `null` when no probes were sent),
+and min/avg/max send-to-completion latency in milliseconds (`null`
+until a completion). The API's `hour` is a local-time string such as
+`2026-11-30 07:00:00`, using the container timezone (`TZ` in Compose).
+Bucket boundaries follow local hours, including fractional-hour timezones.
+Unix timestamps remain internal database keys so repeated daylight-saving
+hours stay separate, although their displayed local strings can match.
+Completion is attributed to the original send hour,
+including delayed processing, and duplicates cannot increase counts.
+Latency uses persisted wall-clock nanoseconds; clock corrections can affect it
+(negative deltas are clamped to zero). Sends are counted after successful UDP
+send, not proof of UDP delivery. A crash between sending and confirming the
+send can undercount that send; its durable preregistered identity still excludes
+the packet from real traffic.
+
+Identification requires the registered collector, exporter IP/source port and
+exact five-tuple, never a blanket IP exclusion. Internal provenance survives
+the transient queue in a separate table without changing detector row layout
+or colliding with real aggregation. Probes traverse the same tagging, filtering
+and enabled flow-detector runner in an isolated context. They do not generate
+alerts/notifications, CSV, historical flows, host/sender/traffic statistics or
+persisted detection state. Detector errors (including internally logged/swallowed
+errors) leave probes unacknowledged and queued for retry; completing all enabled
+flow stages is required for acknowledgement. Disabling detection processing
+therefore leaves sends outstanding.
+
+Offline-host, bandwidth-anomaly and dead-connection detections run only against
+normal real history; probes **do not certify historical/stateful detection
+coverage**. A one-flow probe verifies stage execution, not every rule branch or
+multi-flow aggregation threshold. Only hourly aggregates are long-term data;
+the restart-safe identity/completion ledger and pending transient records expire
+with their original send bucket after the 100-hour window, even when idle.
+
 If both exporters report the same observed traffic, Sando adds both observations; it does not deduplicate across protocols. Avoid exporting the same traffic twice unless that is intentional.
 
 ## Configure NetFlow v5 on pfSense
@@ -487,6 +574,40 @@ for the request contract and acceptance tests.
 
 ### Cleaning up host allow rules
 
+`GET /api/ignorelist/stale` previews the existing tag-based cleanup without
+modifying rules or flow history. It returns a JSON array:
+
+```json
+[
+  {
+    "ignorelist_id": "example-rule",
+    "src_ip": "10.0.20.4",
+    "dst_ip": "*",
+    "dst_port": 443,
+    "protocol": 6,
+    "added": "2026-10-01 08:00:00",
+    "enabled": 1,
+    "last_seen": "2026-10-20 12:00:00",
+    "reason": "inactive"
+  }
+]
+```
+
+Reasons are `inactive` (all tagged last-seen dates are valid and older than
+30 days), `no_flow_history` (no exact `IgnoreList_<id>` tag in stored history),
+or `unknown_last_seen` (tagged flows exist but all last-seen dates are null).
+`last_seen` is the latest known matching tagged-flow date as a local-time
+string, or null. Both enabled and disabled rules are included, matching the
+DELETE endpoint. Rules exactly 30 days old, those with recent activity, mixed
+known/unknown dates, or invalid non-null dates are not selected.
+
+Matching uses exact semicolon-separated tag tokens, not a fresh evaluation of
+rule criteria. Overlapping rules may match traffic without receiving their own
+tag. “No flow history” refers only to currently stored history, not proof that a
+rule has never matched before history was deleted. No candidates returns `[]`;
+database failures return HTTP `500` with an `error` object. Preview results can
+change before a subsequent DELETE if traffic or rules change.
+
 `DELETE /api/ignorelist/stale` removes allow rules with no tagged flow history,
 rules whose tagged flows all have a null `last_seen`, and rules whose tagged flows
 all have valid last-seen dates older than 30 days. Rules with recent activity,
@@ -533,6 +654,7 @@ Note: the current backend configuration key is spelled `IncorrectNtpStratrumDete
 | `LocalNetworks` | `[]` | Local network CIDRs. |
 | `StartCollector` | `1` | Start the NetFlow collector. |
 | `StartIpfixCollector` | `1` | Start the independent IPv4/IPv6 IPFIX v10 collector. |
+| `StartSynthetics` | `1` | Send ten synthetic UDP probes/minute to each enabled flow collector. |
 | `ScheduleProcessor` | `1` | Enable scheduled flow processing. |
 | `ProcessRunInterval` | `60` | Detection processor interval in seconds. |
 | `CollectorProcessingInterval` | `60` | Processing interval in seconds for both flow collectors. |

@@ -10,7 +10,7 @@ from src.utils.locallogging import log_error, log_info
 
 
 def collector_dependencies_ready():
-    for table in ("configuration", "ignorelist", "newflows", "localhosts"):
+    for table in ("configuration", "ignorelist", "newflows", "localhosts", "senderstats"):
         conn = connect_to_db(table)
         if not conn:
             return False

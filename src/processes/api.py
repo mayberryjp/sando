@@ -26,6 +26,8 @@ from src.routers.liveflows import setup_liveflows_routes
 from src.routers.localhosts import setup_localhosts_routes
 from src.routers.localhoststags import setup_localhoststags_routes
 from src.routers.services import setup_services_routes
+from src.routers.senderstats import setup_senderstats_routes
+from src.routers.synthetics import setup_synthetics_routes
 from src.routers.threatscore import setup_threatscore_routes
 from src.routers.trafficstats import setup_trafficstats_routes
 from src.utils.locallogging import log_info
@@ -49,6 +51,8 @@ setup_ignorelist_routes(app)
 setup_integrations_routes(app)
 setup_localhosts_routes(app)
 setup_services_routes(app)
+setup_senderstats_routes(app)
+setup_synthetics_routes(app)
 setup_trafficstats_routes(app)
 setup_configurations_routes(app)
 setup_devices_routes(app)
