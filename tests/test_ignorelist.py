@@ -24,6 +24,151 @@ from src.routers.ignorelist import setup_ignorelist_routes
 from src.utils.tags import tag_ignorelist
 
 
+class IgnorelistDirectionTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        database = Path(directory.name) / "direction.db"
+        self.conn = sqlite3.connect(database)
+        self.addCleanup(self.conn.close)
+        self.conn.executescript(CONST_CREATE_ALLFLOWS_SQL + CONST_CREATE_ALERTS_SQL)
+        database_patch = patch.dict(
+            "src.database.core.TABLE_DB_MAP",
+            {name: str(database) for name in ("allflows", "alerts")},
+        )
+        database_patch.start()
+        self.addCleanup(database_patch.stop)
+        for module in (
+            "src.database.allflows",
+            "src.database.alerts",
+            "src.detect.detect_new_outbound_connections",
+        ):
+            for name in ("log_info", "log_error"):
+                logger_patch = patch(f"{module}.{name}")
+                logger_patch.start()
+                self.addCleanup(logger_patch.stop)
+
+    def assert_matching_flows(self, rule, cases):
+        from src.database.alerts import delete_ignorelisted_alerts
+        from src.database.allflows import apply_ignorelist_entry
+
+        self.conn.execute("DELETE FROM allflows")
+        self.conn.execute("DELETE FROM alerts")
+        for index, (flow, expected) in enumerate(cases):
+            record = dict(
+                zip(("src_ip", "dst_ip", "src_port", "dst_port", "protocol"), flow)
+            )
+            with self.subTest(flow=flow):
+                self.assertEqual(tag_ignorelist(record, [rule]) is not None, expected)
+            self.conn.execute(
+                "INSERT INTO allflows (src_ip, dst_ip, src_port, dst_port, protocol) "
+                "VALUES (?, ?, ?, ?, ?)",
+                flow,
+            )
+            self.conn.execute(
+                "INSERT INTO alerts (id, ip_address, flow) VALUES (?, ?, ?)",
+                (str(index), flow[0], json.dumps(flow)),
+            )
+        self.conn.commit()
+        expected_count = sum(expected for _, expected in cases)
+        self.assertEqual(apply_ignorelist_entry(*rule), expected_count)
+        for flow, expected in cases:
+            tag = self.conn.execute(
+                "SELECT tags FROM allflows WHERE src_ip = ? AND dst_ip = ? "
+                "AND src_port = ? AND dst_port = ? AND protocol = ?",
+                flow,
+            ).fetchone()[0]
+            with self.subTest(stored_flow=flow):
+                self.assertEqual(bool(tag), expected)
+        self.assertEqual(delete_ignorelisted_alerts(*rule), expected_count)
+        self.assertEqual(
+            {row[0] for row in self.conn.execute("SELECT id FROM alerts")},
+            {str(index) for index, (_, expected) in enumerate(cases) if not expected},
+        )
+
+    def test_service_port_is_bound_to_destination_host_in_both_directions(self):
+        for protocol in (6, 17):
+            with self.subTest(protocol=protocol):
+                self.assert_matching_flows(
+                    ("direction", "10.4.60.13", "10.4.20.13", 5555, protocol),
+                    [
+                        (("10.4.60.13", "10.4.20.13", 51000, 5555, protocol), True),
+                        (("10.4.20.13", "10.4.60.13", 5555, 51000, protocol), True),
+                        (("10.4.20.13", "10.4.60.13", 52000, 5555, protocol), False),
+                        (("10.4.60.13", "10.4.20.13", 5555, 52000, protocol), False),
+                        (("10.4.60.13", "10.4.20.13", 51000, 5556, protocol), False),
+                        (("10.4.60.13", "10.4.20.14", 51000, 5555, protocol), False),
+                        (("10.4.60.13", "10.4.20.13", 51000, 5555, 1), False),
+                    ],
+                )
+
+    def test_wildcards_preserve_endpoint_and_service_port_pairing(self):
+        cases = [
+            (("10.4.60.13", "10.4.20.13", 51000, 5555, 6), True),
+            (("10.4.20.13", "10.4.60.13", 5555, 51000, 6), True),
+            (("10.4.20.13", "10.4.60.13", 52000, 5555, 6), False),
+            (("10.4.60.13", "10.4.20.13", 5555, 52000, 6), False),
+        ]
+        for src, dst in (("*", "10.4.20.13"), ("10.4.60.13", "*")):
+            with self.subTest(src=src, dst=dst):
+                self.assert_matching_flows(("wildcard", src, dst, 5555, "*"), cases)
+        self.assert_matching_flows(
+            ("any-service", "10.4.60.13", "10.4.20.13", "*", "*"),
+            [(flow, True) for flow, _ in cases]
+            + [(("10.4.60.13", "10.4.20.14", 51000, 5555, 6), False)],
+        )
+        self.assert_matching_flows(
+            ("any-host", "*", "*", 5555, 6),
+            [(flow, True) for flow, _ in cases]
+            + [(("10.4.60.13", "10.4.20.13", 51000, 5556, 6), False)],
+        )
+
+    def test_same_host_rule_does_not_match_unrelated_peer(self):
+        self.assert_matching_flows(
+            ("same-host", "10.4.60.13", "10.4.60.13", 5555, 6),
+            [
+                (("10.4.60.13", "10.4.60.13", 51000, 5555, 6), True),
+                (("10.4.60.13", "10.4.20.13", 51000, 5555, 6), False),
+            ],
+        )
+
+    def test_reverse_initiation_reaches_outbound_detection_but_allowed_flow_does_not(self):
+        from src.utils.detections import run_detectors
+
+        rule = ("direction", "10.4.60.13", "10.4.20.13", 5555, 6)
+        rows = []
+        for src, dst, sport, dport in (
+            ("10.4.60.13", "10.4.20.13", 51000, 5555),
+            ("10.4.20.13", "10.4.60.13", 5555, 51000),
+            ("10.4.20.13", "10.4.60.13", 52000, 5555),
+            ("10.4.60.13", "10.4.20.13", 5555, 52000),
+        ):
+            record = dict(
+                src_ip=src, dst_ip=dst, src_port=sport, dst_port=dport, protocol=6
+            )
+            rows.append(
+                [
+                    src, dst, sport, dport, 6, 1, 100, None, None, None, 1,
+                    tag_ignorelist(record, [rule]) or "",
+                ]
+            )
+        with patch(
+            "src.detect.detect_new_outbound_connections.handle_alert"
+        ) as alert:
+            run_detectors(
+                rows,
+                {
+                    "LocalNetworks": '[{"cidr": "10.4.0.0/16"}]',
+                    "NewOutboundDetection": 1,
+                },
+            )
+        alert.assert_called_once()
+        self.assertEqual(
+            alert.call_args.args[-1],
+            "10.4.20.13_10.4.60.13_6_5555_NewOutboundDetection",
+        )
+
+
 class IgnorelistPortTests(unittest.TestCase):
     def setUp(self):
         self.app = Bottle()

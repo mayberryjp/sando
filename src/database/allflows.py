@@ -3,6 +3,7 @@ import sqlite3
 from datetime import datetime
 
 from src.database.core import connect_to_db, disconnect_from_db, run_timed_query
+from src.utils.ignorelist import build_ignorelist_flow_filter
 from src.utils.locallogging import log_error, log_info
 
 
@@ -463,7 +464,7 @@ def apply_ignorelist_entry(ignorelist_id, src_ip, dst_ip, dst_port, protocol):
         ignorelist_id (str): The unique identifier for the ignorelist entry
         src_ip (str): Source IP address (supports * wildcard)
         dst_ip (str): Destination IP address (supports * wildcard)
-        dst_port (str): Port to match against either source or destination port (supports * wildcard)
+        dst_port (str): Service port on dst_ip, including replies (supports * wildcard)
         protocol (str): Protocol (e.g., 'tcp', 'udp', supports * wildcard)
 
     Returns:
@@ -484,32 +485,8 @@ def apply_ignorelist_entry(ignorelist_id, src_ip, dst_ip, dst_port, protocol):
 
         cursor_flows = conn_flows.cursor()
 
-        # Prepare SQL conditions and parameters based on wildcards
-        flow_where_conditions = []
-        flow_params = []
-
-        if src_ip != "*":
-            flow_where_conditions.append("(src_ip = ? OR dst_ip = ?)")
-            flow_params.extend([src_ip, src_ip])
-
-        if dst_ip != "*":
-            flow_where_conditions.append("(dst_ip = ? OR src_ip = ?)")
-            flow_params.extend([dst_ip, dst_ip])
-
-        # Match port against both src_port and dst_port
-        if dst_port != "*":
-            flow_where_conditions.append("(src_port = ? OR dst_port = ?)")
-            flow_params.extend(
-                [dst_port, dst_port]
-            )  # Add the port twice for both conditions
-
-        if protocol != "*":
-            flow_where_conditions.append("protocol = ?")
-            flow_params.append(protocol)
-
-        # Construct WHERE clause
-        flow_where_clause = (
-            " AND ".join(flow_where_conditions) if flow_where_conditions else "1=1"
+        flow_where_clause, flow_params = build_ignorelist_flow_filter(
+            src_ip, dst_ip, dst_port, protocol
         )
 
         # Update query - handle tags field (could be NULL or empty)

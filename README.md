@@ -585,6 +585,14 @@ Frontends must preserve zero rather than converting it to an empty string or
 wildcard. See the [frontend handoff spec](docs/frontend-ignorelist-port-zero.md)
 for the request contract and acceptance tests.
 
+Rules match the source IP, destination IP, and destination service port
+together, or the reversed IPs with that service port as the reply's source
+port. Thus `A -> B:5555` ignores replies from `B:5555`, but does not ignore
+independent connections from `B` to `A:5555`. Wildcards relax only their own
+field. This applies to live tagging, historical-flow tagging, and alert cleanup.
+Restart collectors after deploying the matching fix; existing stored tags are
+not automatically rewritten and previously deleted alerts are not restored.
+
 ### Cleaning up host allow rules
 
 `GET /api/ignorelist/stale` previews the existing tag-based cleanup without

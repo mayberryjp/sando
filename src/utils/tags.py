@@ -1,6 +1,7 @@
 import ipaddress
 import logging
 
+from src.utils.ignorelist import matches_ignorelist_flow
 from src.utils.locallogging import log_error, log_warn
 from src.utils.network import is_ip_in_range
 
@@ -28,25 +29,13 @@ def tag_ignorelist(record, ignorelist_entries):
         ignorelist_protocol,
     ) in ignorelist_entries:
 
-        src_match = (
-            ignorelist_src_ip == record["src_ip"]
-            or ignorelist_src_ip == record["dst_ip"]
-            or ignorelist_src_ip == "*"
-        )
-        dst_match = (
-            ignorelist_dst_ip == record["dst_ip"]
-            or ignorelist_dst_ip == record["src_ip"]
-            or ignorelist_dst_ip == "*"
-        )
-        port_match = (
-            ignorelist_dst_port in (record["src_port"], record["dst_port"])
-            or ignorelist_dst_port == "*"
-        )
-        protocol_match = ignorelist_protocol == "*" or (
-            int(ignorelist_protocol) == record["protocol"]
-        )
-
-        if src_match and dst_match and port_match and protocol_match:
+        if matches_ignorelist_flow(
+            record,
+            ignorelist_src_ip,
+            ignorelist_dst_ip,
+            ignorelist_dst_port,
+            ignorelist_protocol,
+        ):
             return f"IgnoreList;IgnoreList_{ignorelist_id};"
     return None
 

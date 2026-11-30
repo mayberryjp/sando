@@ -4,6 +4,7 @@ import sqlite3
 from datetime import datetime, timedelta
 
 from src.database.core import connect_to_db, disconnect_from_db, run_timed_query
+from src.utils.ignorelist import build_ignorelist_flow_filter
 from src.utils.locallogging import log_error, log_info, log_warn
 
 
@@ -897,41 +898,14 @@ def delete_ignorelisted_alerts(ignorelist_id, src_ip, dst_ip, dst_port, protocol
 
         cursor_alerts = conn_alerts.cursor()
 
-        # Build the WHERE conditions dynamically, handling wildcards
-        where_conditions = ["1=1"]  # Always true condition to start with
-        params = []
-
-        # Source IP condition
-        if src_ip != "*":
-            where_conditions.append("ip_address = ?")
-            params.append(src_ip)
-        else:
-            where_conditions.append("ip_address = ?")
-            params.append(dst_ip)
-
-        # Destination IP condition
-        if dst_ip != "*":
-            where_conditions.append(
-                "(json_extract(flow, '$[0]') = ? OR json_extract(flow, '$[1]') = ?)"
-            )
-            params.extend([dst_ip, dst_ip])
-
-        # Destination port condition
-        if dst_port != "*":
-            where_conditions.append(
-                "(CAST(json_extract(flow, '$[2]') AS TEXT) = ? OR CAST(json_extract(flow, '$[3]') AS TEXT) = ?)"
-            )
-            params.extend([str(dst_port), str(dst_port)])
-
-        # Protocol condition
-        if protocol != "*":
-            where_conditions.append("CAST(json_extract(flow, '$[4]') AS TEXT) = ?")
-            params.append(protocol)
+        where_clause, params = build_ignorelist_flow_filter(
+            src_ip, dst_ip, dst_port, protocol, flow_json=True
+        )
 
         # Create the DELETE query with direct JSON extraction
         query = f"""
             DELETE FROM alerts
-            WHERE {' AND '.join(where_conditions)}
+            WHERE {where_clause}
         """
 
         log_info(

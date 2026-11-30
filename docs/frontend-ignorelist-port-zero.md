@@ -74,10 +74,19 @@ Apply the same handling to alert-based whitelist actions and manual rule forms.
 
 ## Matching semantics
 
-Zero remains a literal port-value constraint. Existing backend matching checks
-the rule's port against either the flow's source or destination port and accepts
-either endpoint direction. This change does not narrow matching to destination
-port only or change that direction handling.
+Zero remains a literal port-value constraint. The rule's source and destination
+are directional: a forward flow must match the source IP, destination IP, and
+destination port together. Replies must match the reversed IPs with the rule's
+port as their source port. Wildcards relax only their corresponding field.
+
+For example, `A -> B:5555` allows `A:51000 -> B:5555` and its reply
+`B:5555 -> A:51000`, but not an independent `B:52000 -> A:5555`
+connection. Live tagging, historical-flow tagging, and alert cleanup use these
+same semantics. This is tuple matching, not stateful connection tracking.
+
+Deploying the direction-matching fix does not rewrite existing stored tags or
+restore previously deleted alerts. Newly collected flows use the corrected
+matching; collectors must be restarted to load the updated code.
 
 An ICMP rule with port zero is not necessarily restricted to ping/echo requests.
 Do not label it "ping only"; ICMP type/code filtering is outside this change.
