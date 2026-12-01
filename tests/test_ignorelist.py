@@ -717,10 +717,20 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
                 self.assertIn("error", json.loads(body))
                 with self.assertRaisesRegex(sqlite3.OperationalError, "no such column"):
                     update_ignorelist_activity(
-                        {"rule": ("2026-12-01 10:00:00", "2026-12-01 11:00:00", 1, 2, 200)}
+                        {
+                            "rule": (
+                                "2026-12-01 10:00:00",
+                                "2026-12-01 11:00:00",
+                                1,
+                                2,
+                                200,
+                            )
+                        }
                     )
 
-                legacy_columns = self.conn.execute("PRAGMA table_info(ignorelist)").fetchall()
+                legacy_columns = self.conn.execute(
+                    "PRAGMA table_info(ignorelist)"
+                ).fetchall()
                 with patch(
                     "src.database.ignorelist.CONST_CREATE_IGNORELIST_UPDATE_TRIGGER_SQL",
                     "invalid trigger SQL",
