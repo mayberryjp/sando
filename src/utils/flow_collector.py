@@ -57,6 +57,7 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
         broadcast_addresses.update(("255.255.255.255", "0.0.0.0"))
 
     records = []
+    ignorelist_activity = {}
     ip_stats = {}
     total_packets = total_bytes = 0
     datagram_count = 0
@@ -79,7 +80,9 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
         real_count = 0
         synthetic_count = 0
         probes = identify_probes(source, packet[1], decoded)
+        observed_at = datetime.fromtimestamp(received_at).strftime("%Y-%m-%d %H:%M:%S")
         for record, probe in zip(decoded, probes):
+            matched_ignorelist_ids = set()
             record = apply_tags(
                 record.copy(),
                 ignorelist,
@@ -87,6 +90,7 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
                 tag_entries,
                 config_dict,
                 CONST_LINK_LOCAL_RANGE,
+                matched_ignorelist_ids=matched_ignorelist_ids,
             )
             if probe is not None:
                 synthetic_count += 1
@@ -95,6 +99,17 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
                     records.append(record)
                 continue
             real_count += 1
+            for identifier in matched_ignorelist_ids:
+                first, last, seen, packets_seen, bytes_seen = ignorelist_activity.get(
+                    identifier, (observed_at, observed_at, 0, 0, 0)
+                )
+                ignorelist_activity[identifier] = (
+                    min(first, observed_at),
+                    max(last, observed_at),
+                    seen + 1,
+                    packets_seen + record["packets"],
+                    bytes_seen + record["bytes"],
+                )
             records.append(record)
             total_packets += record["packets"]
             total_bytes += record["bytes"]
@@ -118,7 +133,7 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
             counts["packet_count"] += 1
             counts["flow_count"] += real_count
 
-    update_new_flows(records)
+    update_new_flows(records, ignorelist_activity=ignorelist_activity)
     try:
         update_sender_stats(sender_stats, source)
     except (

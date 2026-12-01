@@ -568,8 +568,10 @@ policy returns HTTP 200 with the complete current array and its new ETag.
 Weak validators and comma-separated validator lists are accepted, as is `*`.
 
 The persistent revision uses random tokens updated by SQLite triggers in the
-same transaction as every insert, update, or delete, including imports and bulk
-cleanup. Normal collector startup installs this schema for existing databases.
+same transaction as every insert, policy-field update, or delete, including
+imports and bulk cleanup. Updates to activity timestamps (`first_seen` and
+`last_seen`) or counters (`times_seen`, `packets`, and `bytes`) do not change
+the policy ETag or force policy downloads.
 Tokens survive restarts, and new changes after a database restore do not reuse
 an incrementing revision number. The list and ETag are read from one database
 snapshot. The `added` field uses the stored added/insert timestamp (or null for
@@ -595,8 +597,27 @@ not automatically rewritten and previously deleted alerts are not restored.
 
 ### Cleaning up host allow rules
 
-`GET /api/ignorelist/stale` previews the existing tag-based cleanup without
-modifying rules or flow history. It returns a JSON array:
+See the [frontend activity and cleanup spec](docs/frontend-ignorelist-aging.md)
+for API contracts, ETag handling, cleanup UX, and acceptance tests.
+
+Each ignore rule stores nullable `first_seen` and `last_seen` timestamps directly.
+It also stores integer counters initialized to zero: `times_seen` counts matching
+real flow records, and `packets` and `bytes` sum those records' reported totals.
+These are whole-rule totals since tracking began, not unique connections or
+host-local statistics. Matching replies contribute their own totals.
+NetFlow and IPFIX collectors update activity in batches, using local packet
+arrival times for timestamps. All matching rules receive the full activity and
+counters, including overlapping rules, while the existing first-match flow tag
+is preserved. Synthetic probes and historical-flow retagging do not update
+activity. Activity survives flow-history deletion. Rule activity and new flows
+share a write transaction so failed batches can retry without double-counting.
+
+`GET /api/ignorelist/ip/<ip_address>` returns these stored timestamps and counters;
+`times_seen` is no longer derived from retained flow tags. The cleanup preview
+also includes `times_seen`, `packets`, and `bytes`. Counters do not affect aging.
+
+`GET /api/ignorelist/stale` previews cleanup using each rule's own `last_seen`,
+without modifying rules or consulting flow history. It returns a JSON array:
 
 ```json
 [
@@ -609,35 +630,33 @@ modifying rules or flow history. It returns a JSON array:
     "added": "2026-10-01 08:00:00",
     "enabled": 1,
     "last_seen": "2026-10-20 12:00:00",
+    "times_seen": 12,
+    "packets": 240,
+    "bytes": 153600,
     "reason": "inactive"
   }
 ]
 ```
 
-Reasons are `inactive` (all tagged last-seen dates are valid and older than
-30 days), `no_flow_history` (no exact `IgnoreList_<id>` tag in stored history),
-or `unknown_last_seen` (tagged flows exist but all last-seen dates are null).
-`last_seen` is the latest known matching tagged-flow date as a local-time
-string, or null. Both enabled and disabled rules are included, matching the
-DELETE endpoint. Rules exactly 30 days old, those with recent activity, mixed
-known/unknown dates, or invalid non-null dates are not selected.
+Reasons are `inactive` (`last_seen` is older than 30 days) or
+`unknown_last_seen` (`last_seen` is null). Both enabled and disabled rules are
+included. Rules exactly 30 days old, those with recent activity, and invalid
+non-null dates are not selected. Creation dates and `first_seen` do not affect
+cleanup. No candidates returns `[]`; database failures return HTTP `500` with
+an `error` object. Preview results can change before a subsequent DELETE if
+traffic or rules change.
 
-Matching uses exact semicolon-separated tag tokens, not a fresh evaluation of
-rule criteria. Overlapping rules may match traffic without receiving their own
-tag. “No flow history” refers only to currently stored history, not proof that a
-rule has never matched before history was deleted. No candidates returns `[]`;
-database failures return HTTP `500` with an `error` object. Preview results can
-change before a subsequent DELETE if traffic or rules change.
+`DELETE /api/ignorelist/stale` deletes those same candidates and returns
+`deleted_count`. Cleanup remains explicit, not automatic. Null `last_seen`
+values are eligible immediately; there is no grace period or creation-date
+fallback. To accumulate an initial activity window, manually avoid cleanup for
+the first 30 days.
 
-Both cleanup endpoints aggregate repeated tag strings before splitting their
-tokens, reducing work on large flow histories. They still scan stored history
-on each request; no cached activity data or schema migration is required.
-
-`DELETE /api/ignorelist/stale` removes allow rules with no tagged flow history,
-rules whose tagged flows all have a null `last_seen`, and rules whose tagged flows
-all have valid last-seen dates older than 30 days. Rules with recent activity,
-mixed known/unknown dates, or invalid non-null dates are preserved. The response
-includes `deleted_count`. Cleanup is requested explicitly, not run automatically.
+This change provides the new schema definition only: it does not migrate
+existing ignore-list databases or backfill timestamps from flow history.
+Deploy with an ignore-list database initialized using the new schema, including
+the counter columns and policy-only update trigger. The conditional policy
+response remains unchanged and does not include activity timestamps or counters.
 
 ---
 
@@ -671,6 +690,10 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `AlertOnCustomTags` | `0` | Alert on flows matching configured custom tags. |
 
 Note: the current backend configuration key is spelled `IncorrectNtpStratrumDetection`.
+
+Approved DNS/NTP server settings are used by detections; collector startup does
+not automatically create allowlist rules for them. Existing rules are preserved
+and can be removed manually through the allowlist UI or API.
 
 ### Network and flow settings
 

@@ -3,9 +3,11 @@ import logging
 import sqlite3
 import time
 from datetime import datetime
+from pathlib import Path
 
-from src.const import CONST_SYNTHETICS_RETENTION_HOURS
+from src.const import CONST_SYNTHETICS_RETENTION_HOURS, TABLE_DB_MAP
 from src.database.core import connect_to_db, disconnect_from_db
+from src.database.ignorelist import update_ignorelist_activity
 from src.utils.locallogging import log_error, log_info
 
 
@@ -88,8 +90,8 @@ def get_new_flows(clear=False):
             disconnect_from_db(conn)
 
 
-def update_new_flows(records):
-    """Upsert all records in a single transaction."""
+def update_new_flows(records, ignorelist_activity=None):
+    """Commit collected records and their rule activity in one transaction."""
     if not records:
         return
 
@@ -98,7 +100,13 @@ def update_new_flows(records):
         raise sqlite3.OperationalError("Failed to connect to newflows database")
 
     try:
+        if ignorelist_activity:
+            path = Path(TABLE_DB_MAP["ignorelist"]).resolve()
+            if not path.is_file():
+                raise sqlite3.OperationalError("Ignorelist database does not exist")
+            conn.execute("ATTACH DATABASE ? AS rule_activity", (str(path),))
         with conn:
+            update_ignorelist_activity(ignorelist_activity, conn)
             synthetic = [r for r in records if "_synthetic_probe" in r]
             records = [r for r in records if "_synthetic_probe" not in r]
             conn.executemany(

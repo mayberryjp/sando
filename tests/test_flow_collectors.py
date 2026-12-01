@@ -39,6 +39,7 @@ from src.database.geolocation import (
     insert_geolocation,
 )
 from src.database.ipasn import get_asn_for_ip, insert_asn_records_batch
+from src.database.ignorelist import get_ignorelist, update_ignorelist_activity
 from src.database.newflows import get_new_flows
 from src.database.reputation import get_all_reputation_records, insert_reputation
 from src.database.senderstats import (
@@ -160,7 +161,7 @@ class FlowCollectorTests(unittest.TestCase):
         with closing(sqlite3.connect(self.mapping[table])) as conn:
             return conn.execute(sql, params).fetchall()
 
-    def ingest(self, source, src=None, dst=None):
+    def ingest(self, source, src=None, dst=None, ignorelist=()):
         if source == "netflow":
             packet = make_netflow_packet(src or "192.168.1.10", dst or "8.8.8.8")
             parser = parse_netflow_v5_packet
@@ -172,12 +173,28 @@ class FlowCollectorTests(unittest.TestCase):
             )
             parser = IPFIXDecoder().parse_packet
         process_flow_batch(
-            [(packet, ("192.0.2.1", 12345))], parser, source, source, self.config, []
+            [(packet, ("192.0.2.1", 12345))], parser, source, source,
+            self.config, ignorelist,
         )
 
     def test_both_collectors_upsert_the_same_flow_without_overwriting_metrics(self):
+        with closing(sqlite3.connect(self.mapping["ignorelist"])) as conn, conn:
+            conn.execute(
+                "INSERT INTO ignorelist (ignorelist_id, ignorelist_src_ip, "
+                "ignorelist_dst_ip, ignorelist_dst_port, ignorelist_protocol) "
+                "VALUES ('rule', '*', '*', '*', '*')"
+            )
+        rules = get_ignorelist()
+
+        def ingest_matching(source):
+            self.ingest(source, ignorelist=rules)
+
         with ThreadPoolExecutor(max_workers=2) as executor:
-            list(executor.map(self.ingest, ("netflow", "ipfix")))
+            list(executor.map(ingest_matching, ("netflow", "ipfix")))
+        self.assertEqual(
+            self.query("ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"),
+            [(2, 5, 500)],
+        )
         rows = get_new_flows()
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0][5], rows[0][6], rows[0][10]), (5, 500, 2))
@@ -291,7 +308,59 @@ class FlowCollectorTests(unittest.TestCase):
     def test_failed_flow_write_retries_without_duplicate_statistics_or_csv(self):
         self.assert_failed_batch_is_retried("update_new_flows", 1)
 
+    def test_failed_flow_transaction_rolls_back_rule_counters_before_retry(self):
+        with closing(sqlite3.connect(self.mapping["ignorelist"])) as conn, conn:
+            conn.execute(
+                "INSERT INTO ignorelist (ignorelist_id, ignorelist_src_ip, "
+                "ignorelist_dst_ip, ignorelist_dst_port, ignorelist_protocol) "
+                "VALUES ('rule', '*', '*', '*', '*')"
+            )
+        with closing(sqlite3.connect(self.mapping["newflows"])) as conn, conn:
+            conn.execute(
+                "CREATE TRIGGER fail_second_flow BEFORE INSERT ON newflows "
+                "WHEN NEW.dst_ip = '8.8.8.2' "
+                "BEGIN SELECT RAISE(ABORT, 'temporary write failure'); END"
+            )
+        packets = [
+            (make_netflow_packet(dst=f"8.8.8.{index}"), ("192.0.2.1", 12345), time.time())
+            for index in (1, 2)
+        ]
+        rules = get_ignorelist()
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "temporary write failure"):
+            process_flow_batch(
+                packets, parse_netflow_v5_packet, "NetFlow v5", "netflow",
+                self.config, rules,
+            )
+        self.assertEqual(self.query("newflows", "SELECT * FROM newflows"), [])
+        self.assertEqual(
+            self.query(
+                "ignorelist",
+                "SELECT first_seen, last_seen, times_seen, packets, bytes FROM ignorelist",
+            ),
+            [(None, None, 0, 0, 0)],
+        )
+        with closing(sqlite3.connect(self.mapping["newflows"])) as conn, conn:
+            conn.execute("DROP TRIGGER fail_second_flow")
+        process_flow_batch(
+            packets, parse_netflow_v5_packet, "NetFlow v5", "netflow",
+            self.config, rules,
+        )
+        self.assertEqual(
+            self.query("ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"),
+            [(2, 4, 400)],
+        )
+        self.assertEqual(
+            self.query("newflows", "SELECT packets, times_seen FROM newflows"),
+            [(2, 1), (2, 1)],
+        )
+
     def test_post_commit_metric_error_does_not_replay_persisted_flows(self):
+        with closing(sqlite3.connect(self.mapping["ignorelist"])) as conn, conn:
+            conn.execute(
+                "INSERT INTO ignorelist (ignorelist_id, ignorelist_src_ip, "
+                "ignorelist_dst_ip, ignorelist_dst_port, ignorelist_protocol) "
+                "VALUES ('rule', '*', '*', '*', '*')"
+            )
         packet_queue = Queue()
         packet_queue.put((make_netflow_packet(), ("192.0.2.1", 12345), time.time()))
         stop = Mock()
@@ -317,6 +386,10 @@ class FlowCollectorTests(unittest.TestCase):
             ),
             [(1, 1)],
         )
+        self.assertEqual(
+            self.query("ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"),
+            [(1, 2, 200)],
+        )
 
     def test_wildcard_ignorelist_protocol_does_not_discard_flow(self):
         process_flow_batch(
@@ -330,6 +403,135 @@ class FlowCollectorTests(unittest.TestCase):
         self.assertEqual(
             self.query("newflows", "SELECT tags FROM newflows"),
             [("IgnoreList;IgnoreList_wildcard;",)],
+        )
+
+    def test_both_collectors_batch_activity_for_all_overlapping_rules(self):
+        for source in ("netflow", "ipfix"):
+            with self.subTest(source=source):
+                rules = [
+                    ("broad", "*", "*", "*", "*", 1),
+                    ("exact", "192.168.1.10", "8.8.8.8", 443, 6, 1),
+                    ("unmatched", "*", "8.8.4.4", "*", "*", 1),
+                    ("disabled", "*", "*", "*", "*", 0),
+                ]
+                with closing(sqlite3.connect(self.mapping["ignorelist"])) as conn, conn:
+                    conn.execute("DELETE FROM ignorelist")
+                    conn.executemany(
+                        "INSERT INTO ignorelist (ignorelist_id, ignorelist_src_ip, "
+                        "ignorelist_dst_ip, ignorelist_dst_port, ignorelist_protocol, "
+                        "ignorelist_enabled) VALUES (?, ?, ?, ?, ?, ?)",
+                        rules,
+                    )
+                revision = self.query(
+                    "ignorelist", "SELECT token FROM ignorelist_revision"
+                )
+                if source == "netflow":
+                    packet = make_netflow_packet()
+                    parser = parse_netflow_v5_packet
+                else:
+                    packet = make_message(
+                        make_template(IPV4_FIELDS), make_set(256, make_record())
+                    )
+                    parser = IPFIXDecoder().parse_packet
+                received_at = time.time()
+                with patch(
+                    "src.database.newflows.update_ignorelist_activity",
+                    wraps=update_ignorelist_activity,
+                ) as update_activity:
+                    process_flow_batch(
+                        [
+                            (packet, ("192.0.2.1", 12345), received_at + 60),
+                            (packet, ("192.0.2.1", 12345), received_at),
+                        ],
+                        parser, source, source, self.config, get_ignorelist(),
+                    )
+                first, last = [
+                    datetime.fromtimestamp(received_at + offset).strftime(
+                        "%Y-%m-%d %H:%M:%S"
+                    )
+                    for offset in (0, 60)
+                ]
+                count_packets, count_bytes = (4, 400) if source == "netflow" else (6, 600)
+                update_activity.assert_called_once()
+                self.assertEqual(
+                    update_activity.call_args.args[0],
+                    {
+                        "broad": (first, last, 2, count_packets, count_bytes),
+                        "exact": (first, last, 2, count_packets, count_bytes),
+                    },
+                )
+                self.assertEqual(
+                    self.query(
+                        "ignorelist",
+                        "SELECT ignorelist_id, first_seen, last_seen, times_seen, "
+                        "packets, bytes FROM ignorelist "
+                        "ORDER BY ignorelist_id",
+                    ),
+                    [
+                        ("broad", first, last, 2, count_packets, count_bytes),
+                        ("disabled", None, None, 0, 0, 0),
+                        ("exact", first, last, 2, count_packets, count_bytes),
+                        ("unmatched", None, None, 0, 0, 0),
+                    ],
+                )
+                self.assertEqual(
+                    self.query("ignorelist", "SELECT token FROM ignorelist_revision"),
+                    revision,
+                )
+
+    def test_rule_counters_include_forward_and_reply_records(self):
+        with closing(sqlite3.connect(self.mapping["ignorelist"])) as conn, conn:
+            conn.execute(
+                "INSERT INTO ignorelist (ignorelist_id, ignorelist_src_ip, "
+                "ignorelist_dst_ip, ignorelist_dst_port, ignorelist_protocol) "
+                "VALUES ('rule', '192.168.1.10', '8.8.8.8', 443, 6)"
+            )
+        exporter = ("192.0.2.1", 12345)
+        received_at = time.time()
+        forward = parse_netflow_v5_packet(
+            make_netflow_packet(), exporter, received_at
+        )[0]
+        reply = dict(
+            forward,
+            src_ip=forward["dst_ip"],
+            dst_ip=forward["src_ip"],
+            src_port=forward["dst_port"],
+            dst_port=forward["src_port"],
+            packets=3,
+            bytes=300,
+        )
+        process_flow_batch(
+            [(b"", exporter, received_at)],
+            lambda *args: [forward, reply],
+            "NetFlow v5", "netflow", self.config, get_ignorelist(),
+        )
+        self.assertEqual(
+            self.query("ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"),
+            [(2, 5, 500)],
+        )
+
+    def test_synthetic_matches_do_not_refresh_ignorelist_activity(self):
+        with closing(sqlite3.connect(self.mapping["ignorelist"])) as conn, conn:
+            conn.execute(
+                "INSERT INTO ignorelist (ignorelist_id, ignorelist_src_ip, "
+                "ignorelist_dst_ip, ignorelist_dst_port, ignorelist_protocol) "
+                "VALUES ('rule', '*', '*', '*', '*')"
+            )
+        with patch(
+            "src.utils.flow_collector.identify_probes",
+            return_value=[("probe", int(time.time()) // 3600, False)],
+        ):
+            process_flow_batch(
+                [(make_netflow_packet(), ("192.0.2.1", 12345), time.time())],
+                parse_netflow_v5_packet, "NetFlow v5", "netflow",
+                self.config, get_ignorelist(),
+            )
+        self.assertEqual(
+            self.query(
+                "ignorelist",
+                "SELECT first_seen, last_seen, times_seen, packets, bytes FROM ignorelist",
+            ),
+            [(None, None, 0, 0, 0)],
         )
 
     def test_packets_arriving_during_batch_are_deferred_to_next_batch(self):

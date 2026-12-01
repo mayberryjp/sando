@@ -2,7 +2,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -19,6 +19,7 @@ from src.database.ignorelist import (
     delete_stale_ignorelist_entries,
     get_ignorelist,
     import_ignorelists,
+    update_ignorelist_activity,
 )
 from src.routers.ignorelist import setup_ignorelist_routes
 from src.utils.tags import tag_ignorelist
@@ -574,22 +575,67 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
         self.assertEqual(json.loads(body), [])
 
     def test_stale_cleanup_invalidates_etag(self):
-        flows_path = self.database.with_name("flows.db")
-        flows = sqlite3.connect(flows_path)
-        try:
-            flows.execute("CREATE TABLE allflows (tags TEXT, last_seen TEXT)")
-        finally:
-            flows.close()
         self.insert_entry()
         etag = self.request()[1]["ETag"]
-        with patch.dict(
-            "src.database.ignorelist.TABLE_DB_MAP", {"allflows": str(flows_path)}
-        ):
-            self.assertEqual(delete_stale_ignorelist_entries(), 1)
+        self.assertEqual(delete_stale_ignorelist_entries(), 1)
         status, headers, body = self.request(etag=etag)
         self.assertEqual(status, 200)
         self.assertNotEqual(headers["ETag"], etag)
         self.assertEqual(json.loads(body), [])
+
+    def test_activity_updates_preserve_etag_and_expand_observed_time_range(self):
+        self.insert_entry()
+        self.insert_entry("disabled")
+        self.conn.execute(
+            "UPDATE ignorelist SET ignorelist_enabled = 0 WHERE ignorelist_id = 'disabled'"
+        )
+        self.conn.commit()
+        etag = self.request()[1]["ETag"]
+        for first, last in (
+            ("2026-11-20 10:00:00", "2026-11-20 11:00:00"),
+            ("2026-11-19 10:00:00", "2026-11-19 11:00:00"),
+            ("2026-11-21 10:00:00", "2026-11-21 11:00:00"),
+        ):
+            update_ignorelist_activity(
+                {
+                    identifier: (first, last, 2, 5, 700)
+                    for identifier in ("rule", "disabled", "gone")
+                }
+            )
+            status, headers, body = self.request(etag=etag)
+            self.assertEqual((status, headers["ETag"], body), (304, etag, b""))
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT ignorelist_id, first_seen, last_seen, times_seen, packets, bytes "
+                "FROM ignorelist "
+                "ORDER BY ignorelist_id"
+            ).fetchall(),
+            [
+                ("disabled", None, None, 0, 0, 0),
+                ("rule", "2026-11-19 10:00:00", "2026-11-21 11:00:00", 6, 15, 2100),
+            ],
+        )
+
+    def test_ip_details_return_stored_rule_activity_and_counters(self):
+        self.insert_entry()
+        path = "/api/ignorelist/ip/10.0.0.1"
+        status, _, body = self.request(path=path)
+        self.assertEqual(status, 200)
+        entry = json.loads(body)[0]
+        self.assertEqual(
+            (entry["times_seen"], entry["packets"], entry["bytes"]), (0, 0, 0)
+        )
+        update_ignorelist_activity(
+            {"rule": ("2026-11-20 10:00:00", "2026-11-21 11:00:00", 2, 7, 800)}
+        )
+        status, _, body = self.request(path=path)
+        self.assertEqual(status, 200)
+        entry = json.loads(body)[0]
+        self.assertEqual(
+            (entry["times_seen"], entry["packets"], entry["bytes"]), (2, 7, 800)
+        )
+        self.assertEqual(entry["first_seen"], "2026-11-20 10:00:00")
+        self.assertEqual(entry["last_seen"], "2026-11-21 11:00:00")
 
     def test_revision_rolls_back_with_policy_and_survives_schema_reinitialization(self):
         self.insert_entry()
@@ -706,7 +752,7 @@ class StaleIgnorelistTests(unittest.TestCase):
         )
         return int(statuses[0].split()[0]), json.loads(body)
 
-    def test_repeated_tag_groups_preserve_date_counts_and_latest_activity(self):
+    def test_cleanup_uses_rule_activity_not_retained_flow_tags(self):
         with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
             entries_path = Path(directory) / "ignorelist.db"
             flows_path = Path(directory) / "flows.db"
@@ -716,37 +762,31 @@ class StaleIgnorelistTests(unittest.TestCase):
             cleanup.callback(flows.close)
             entries.executescript(CONST_CREATE_IGNORELIST_SQL)
             flows.execute("CREATE TABLE allflows (tags TEXT, last_seen TEXT)")
-            identifiers = ("old", "recent", "mixed", "invalid", "unknown", "unseen")
+            identifiers = ("old", "recent", "invalid", "unknown", "unseen")
             entries.executemany(
                 "INSERT INTO ignorelist (ignorelist_id) VALUES (?)",
                 [(name,) for name in identifiers],
             )
-            for name in ("old", "recent", "mixed", "invalid"):
-                flows.executemany(
-                    "INSERT INTO allflows VALUES (?, ?)",
-                    [(f"Other; IgnoreList_{name} ;Extra", "2000-01-01 00:00:00")]
-                    * 5,
-                )
             flows.executemany(
                 "INSERT INTO allflows VALUES (?, ?)",
                 [
-                    ("Other; IgnoreList_old ;Extra", "2001-01-01 00:00:00"),
-                    ("IgnoreList_old;IgnoreList_old;Other", "2002-01-01 00:00:00"),
-                    ("Other; IgnoreList_recent ;Extra", "2099-01-01 00:00:00"),
-                    ("IgnoreList_recent;Other", "2000-01-01 00:00:00"),
-                    ("Other; IgnoreList_mixed ;Extra", None),
-                    ("Other; IgnoreList_invalid ;Extra", "invalid"),
-                    ("Other;IgnoreList_unknown;Extra", None),
-                    ("Other;IgnoreList_unknown;Extra", None),
-                    ("Other;IgnoreList_unknown", None),
-                    ("IgnoreList_unseen_long", "2099-01-01 00:00:00"),
-                    ("Other;Extra", "invalid"),
+                    ("IgnoreList_old", "2099-01-01 00:00:00"),
+                    ("IgnoreList_recent", "2000-01-01 00:00:00"),
+                    ("IgnoreList_unknown", "2099-01-01 00:00:00"),
+                ],
+            )
+            entries.executemany(
+                "UPDATE ignorelist SET last_seen = ? WHERE ignorelist_id = ?",
+                [
+                    ("2002-01-01 00:00:00", "old"),
+                    ("2099-01-01 00:00:00", "recent"),
+                    ("invalid", "invalid"),
                 ],
             )
             entries.commit()
             flows.commit()
             with patch.dict(
-                "src.database.ignorelist.TABLE_DB_MAP",
+                "src.database.core.TABLE_DB_MAP",
                 {"ignorelist": str(entries_path), "allflows": str(flows_path)},
             ):
                 status, body = self.request_preview()
@@ -759,16 +799,18 @@ class StaleIgnorelistTests(unittest.TestCase):
                     [
                         ("old", "2002-01-01 00:00:00", "inactive"),
                         ("unknown", None, "unknown_last_seen"),
-                        ("unseen", None, "no_flow_history"),
+                        ("unseen", None, "unknown_last_seen"),
                     ],
                 )
                 self.assertEqual(delete_stale_ignorelist_entries(), 3)
                 self.assertEqual(
                     {
                         row[0]
-                        for row in entries.execute("SELECT ignorelist_id FROM ignorelist")
+                        for row in entries.execute(
+                            "SELECT ignorelist_id FROM ignorelist"
+                        )
                     },
-                    {"recent", "mixed", "invalid"},
+                    {"recent", "invalid"},
                 )
 
     def test_preview_returns_cleanup_candidates_without_mutating_history_or_policy(
@@ -788,7 +830,6 @@ class StaleIgnorelistTests(unittest.TestCase):
                 "unseen",
                 "unknown",
                 "recent",
-                "mixed",
                 "invalid",
                 "prefix",
                 "prefix_long",
@@ -801,25 +842,29 @@ class StaleIgnorelistTests(unittest.TestCase):
                 ) VALUES (?, '10.0.20.4', '*', 0, 1, ?, NULL, '2026-10-01 08:00:00')""",
                 [(name, 0 if name == "old" else 1) for name in identifiers],
             )
-            for tag, modifier in (
-                (" IgnoreList_old ;IgnoreList_prefix;Other;", "-40 days"),
-                ("IgnoreList_old", "-31 days"),
-                ("IgnoreList_recent", "-40 days"),
-                ("IgnoreList_recent", "-1 day"),
-                ("IgnoreList_prefix_long", "-1 day"),
-                ("IgnoreList_mixed", "-31 days"),
+            for identifier, modifier in (
+                ("old", "-31 days"),
+                ("prefix", "-40 days"),
+                ("recent", "-1 day"),
+                ("prefix_long", "-1 day"),
             ):
-                flows.execute(
-                    "INSERT INTO allflows VALUES (?, datetime('now', 'localtime', ?))",
-                    (tag, modifier),
+                entries.execute(
+                    "UPDATE ignorelist SET last_seen = datetime('now', 'localtime', ?) "
+                    "WHERE ignorelist_id = ?",
+                    (modifier, identifier),
                 )
+            entries.execute(
+                "UPDATE ignorelist SET last_seen = 'invalid' WHERE ignorelist_id = 'invalid'"
+            )
+            entries.execute(
+                "UPDATE ignorelist SET times_seen = 4, packets = 10, bytes = 500 "
+                "WHERE ignorelist_id = 'old'"
+            )
             flows.executemany(
                 "INSERT INTO allflows VALUES (?, ?)",
                 [
-                    ("IgnoreList_unknown", None),
-                    ("IgnoreList_mixed", None),
-                    ("IgnoreList_invalid", "invalid"),
-                    ("IgnoreList_unseen_long", "2026-11-30 08:00:00"),
+                    ("IgnoreList_old", "2099-01-01 00:00:00"),
+                    ("IgnoreList_recent", "2000-01-01 00:00:00"),
                 ],
             )
             entries.commit()
@@ -830,7 +875,7 @@ class StaleIgnorelistTests(unittest.TestCase):
                 "SELECT token FROM ignorelist_revision"
             ).fetchone()
             with patch.dict(
-                "src.database.ignorelist.TABLE_DB_MAP",
+                "src.database.core.TABLE_DB_MAP",
                 {
                     "ignorelist": str(entries_path),
                     "allflows": str(flows_path),
@@ -850,14 +895,17 @@ class StaleIgnorelistTests(unittest.TestCase):
                         "protocol": 1,
                         "enabled": 0,
                         "added": "2026-10-01 08:00:00",
-                        "last_seen": flows.execute(
-                            "SELECT last_seen FROM allflows WHERE tags = 'IgnoreList_old'"
+                        "last_seen": entries.execute(
+                            "SELECT last_seen FROM ignorelist WHERE ignorelist_id = 'old'"
                         ).fetchone()[0],
                         "reason": "inactive",
+                        "times_seen": 4,
+                        "packets": 10,
+                        "bytes": 500,
                     },
                 )
                 self.assertEqual(by_id["unknown"]["reason"], "unknown_last_seen")
-                self.assertEqual(by_id["unseen"]["reason"], "no_flow_history")
+                self.assertEqual(by_id["unseen"]["reason"], "unknown_last_seen")
                 self.assertIsNone(by_id["unknown"]["last_seen"])
                 self.assertIsNone(by_id["unseen"]["last_seen"])
                 self.assertEqual(
@@ -886,137 +934,82 @@ class StaleIgnorelistTests(unittest.TestCase):
         self.assertIn("error", body)
         with tempfile.TemporaryDirectory() as directory:
             entries_path = Path(directory) / "ignorelist.db"
-            missing_path = Path(directory) / "missing.db"
             with sqlite3.connect(entries_path) as conn:
-                conn.executescript(CONST_CREATE_IGNORELIST_SQL)
+                conn.execute("CREATE TABLE ignorelist (ignorelist_id TEXT)")
             conn.close()
             with patch.dict(
-                "src.database.ignorelist.TABLE_DB_MAP",
-                {
-                    "ignorelist": str(entries_path),
-                    "allflows": str(missing_path),
-                },
+                "src.database.core.TABLE_DB_MAP", {"ignorelist": str(entries_path)}
             ):
                 status, body = self.request_preview()
             self.assertEqual(status, 500)
             self.assertIn("error", body)
-            self.assertFalse(missing_path.exists())
 
-    def test_bulk_delete_uses_latest_exact_tag_and_deletes_null_last_seen(self):
-        with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
-            flows_path = Path(directory) / "flows.db"
-            flows = sqlite3.connect(flows_path)
-            cleanup.callback(flows.close)
-            flows.execute("CREATE TABLE allflows (tags TEXT, last_seen TEXT)")
+    def test_cleanup_keeps_exact_30_day_boundary_and_recent_activity(self):
+        with ExitStack() as cleanup:
             entries = sqlite3.connect(":memory:")
             cleanup.callback(entries.close)
-            entries.execute("CREATE TABLE ignorelist (ignorelist_id TEXT PRIMARY KEY)")
-            identifiers = [
-                "old",
-                "other_host",
-                "recent",
-                "boundary",
-                "unseen",
-                "unknown",
-                "invalid",
-                "prefix",
-                "prefix_long",
-                "mixed_unknown",
-                "recent_unknown",
-            ]
-            entries.executemany(
-                "INSERT INTO ignorelist VALUES (?)", [(name,) for name in identifiers]
+            entries.executescript(CONST_CREATE_IGNORELIST_SQL)
+            # Freeze SQLite's clock so the exact boundary cannot race the assertion.
+            entries.create_function(
+                "datetime", -1, lambda *args: "2026-11-01 10:00:00"
             )
-            for tag, modifier in [
-                (" IgnoreList_old ;IgnoreList_other_host;unrelated", "-31 days"),
-                ("IgnoreList_recent", "-40 days"),
-                ("IgnoreList_recent", "-1 day"),
-                ("IgnoreList_boundary", "-30 days"),
-                ("IgnoreList_prefix", "-31 days"),
-                ("IgnoreList_prefix_long", "-1 day"),
-                ("IgnoreList_unseen_long", "-1 day"),
-                ("IgnoreList_mixed_unknown", "-31 days"),
-                ("IgnoreList_recent_unknown", "-1 day"),
-            ]:
-                flows.execute(
-                    "INSERT INTO allflows VALUES (?, datetime('now', 'localtime', ?))",
-                    (tag, modifier),
-                )
-            flows.executemany(
-                "INSERT INTO allflows VALUES (?, ?)",
+            entries.executemany(
+                "INSERT INTO ignorelist (ignorelist_id, last_seen) VALUES (?, ?)",
                 [
-                    ("IgnoreList_unknown", None),
-                    ("IgnoreList_unknown", None),
-                    ("IgnoreList_invalid", "invalid"),
-                    ("IgnoreList_mixed_unknown", None),
-                    ("IgnoreList_recent_unknown", None),
-                    (None, None),
-                    ("", None),
+                    ("old", "2026-11-01 09:59:59"),
+                    ("boundary", "2026-11-01 10:00:00"),
+                    ("recent", "2026-11-01 10:00:01"),
+                    ("unknown", None),
+                    ("invalid", "invalid"),
                 ],
             )
-            flows.commit()
-            flows.close()
             entries.commit()
             with patch(
                 "src.database.ignorelist.connect_to_db", return_value=entries
-            ), patch("src.database.ignorelist.disconnect_from_db"), patch.dict(
-                "src.database.ignorelist.TABLE_DB_MAP", {"allflows": str(flows_path)}
-            ):
-                self.assertEqual(delete_stale_ignorelist_entries(), 5)
+            ), patch("src.database.ignorelist.disconnect_from_db"):
+                self.assertEqual(delete_stale_ignorelist_entries(), 2)
             remaining = {
                 row[0]
                 for row in entries.execute("SELECT ignorelist_id FROM ignorelist")
             }
             self.assertEqual(
                 remaining,
-                set(identifiers) - {"old", "other_host", "prefix", "unseen", "unknown"},
+                {"boundary", "recent", "invalid"},
             )
-            entries.close()
 
     def test_bulk_delete_purges_unseen_entries_without_waiting_30_days(self):
-        with tempfile.TemporaryDirectory() as directory:
-            flows_path = Path(directory) / "flows.db"
-            flows = sqlite3.connect(flows_path)
-            flows.execute("CREATE TABLE allflows (tags TEXT, last_seen TEXT)")
-            flows.close()
-            entries = sqlite3.connect(":memory:")
-            try:
-                entries.execute(
-                    "CREATE TABLE ignorelist (ignorelist_id TEXT PRIMARY KEY)"
-                )
-                entries.execute("INSERT INTO ignorelist VALUES ('unseen')")
-                entries.commit()
-                with patch(
-                    "src.database.ignorelist.connect_to_db", return_value=entries
-                ), patch("src.database.ignorelist.disconnect_from_db"), patch.dict(
-                    "src.database.ignorelist.TABLE_DB_MAP",
-                    {"allflows": str(flows_path)},
-                ):
-                    self.assertEqual(delete_stale_ignorelist_entries(), 1)
-                self.assertEqual(
-                    entries.execute("SELECT COUNT(*) FROM ignorelist").fetchone()[0],
-                    0,
-                )
-            finally:
-                entries.close()
+        with closing(sqlite3.connect(":memory:")) as entries:
+            entries.executescript(CONST_CREATE_IGNORELIST_SQL)
+            entries.execute(
+                "INSERT INTO ignorelist (ignorelist_id, ignorelist_added, first_seen) "
+                "VALUES ('unseen', datetime('now', 'localtime'), datetime('now', 'localtime'))"
+            )
+            entries.commit()
+            with patch(
+                "src.database.ignorelist.connect_to_db", return_value=entries
+            ), patch("src.database.ignorelist.disconnect_from_db"):
+                self.assertEqual(delete_stale_ignorelist_entries(), 1)
+            self.assertEqual(
+                entries.execute("SELECT COUNT(*) FROM ignorelist").fetchone()[0],
+                0,
+            )
 
-    def test_missing_flow_database_does_not_delete_entries(self):
+    def test_missing_flow_database_does_not_prevent_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             entries = sqlite3.connect(":memory:")
             self.addCleanup(entries.close)
-            entries.execute("CREATE TABLE ignorelist (ignorelist_id TEXT)")
-            entries.execute("INSERT INTO ignorelist VALUES ('keep')")
+            entries.executescript(CONST_CREATE_IGNORELIST_SQL)
+            entries.execute("INSERT INTO ignorelist (ignorelist_id) VALUES ('unseen')")
             entries.commit()
             missing_path = Path(directory) / "missing.db"
             with patch(
                 "src.database.ignorelist.connect_to_db", return_value=entries
             ), patch("src.database.ignorelist.disconnect_from_db"), patch.dict(
-                "src.database.ignorelist.TABLE_DB_MAP", {"allflows": str(missing_path)}
+                "src.database.core.TABLE_DB_MAP", {"allflows": str(missing_path)}
             ):
-                with self.assertRaises(sqlite3.Error):
-                    delete_stale_ignorelist_entries()
+                self.assertEqual(delete_stale_ignorelist_entries(), 1)
             self.assertEqual(
-                entries.execute("SELECT COUNT(*) FROM ignorelist").fetchone()[0], 1
+                entries.execute("SELECT COUNT(*) FROM ignorelist").fetchone()[0], 0
             )
             self.assertFalse(missing_path.exists())
             entries.close()

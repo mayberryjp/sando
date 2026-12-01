@@ -251,7 +251,12 @@ CONST_CREATE_IGNORELIST_SQL = """
         ignorelist_insert_date TEXT,
         ignorelist_enabled INTEGER DEFAULT 1,
         ignorelist_description TEXT,
-        ignorelist_added TEXT
+        ignorelist_added TEXT,
+        first_seen TEXT,
+        last_seen TEXT,
+        times_seen INTEGER NOT NULL DEFAULT 0,
+        packets INTEGER NOT NULL DEFAULT 0,
+        bytes INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_ignorelist_enabled ON ignorelist (ignorelist_enabled);
     CREATE TABLE IF NOT EXISTS ignorelist_revision (
@@ -266,7 +271,10 @@ CONST_CREATE_IGNORELIST_SQL = """
         UPDATE ignorelist_revision SET token = lower(hex(randomblob(32))) WHERE id = 1;
     END;
     CREATE TRIGGER IF NOT EXISTS ignorelist_revision_update
-    AFTER UPDATE ON ignorelist
+    AFTER UPDATE OF ignorelist_id, ignorelist_src_ip, ignorelist_dst_ip,
+                    ignorelist_dst_port, ignorelist_protocol, ignorelist_insert_date,
+                    ignorelist_enabled, ignorelist_description, ignorelist_added
+    ON ignorelist
     BEGIN
         UPDATE ignorelist_revision SET token = lower(hex(randomblob(32))) WHERE id = 1;
     END;

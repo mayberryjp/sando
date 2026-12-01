@@ -621,12 +621,12 @@ class SyntheticTests(unittest.TestCase):
         parser = Mock(wraps=IPFIXDecoder().parse_packet)
         writes = 0
 
-        def fail_write_once(records):
+        def fail_write_once(records, ignorelist_activity=None):
             nonlocal writes
             writes += 1
             if writes == 1:
                 raise sqlite3.OperationalError("temporary write failure")
-            return update_new_flows(records)
+            return update_new_flows(records, ignorelist_activity=ignorelist_activity)
 
         with patch(
             "src.utils.flow_collector.get_config_settings", return_value=self.config

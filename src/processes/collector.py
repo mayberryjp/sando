@@ -53,13 +53,9 @@ from src.database.core import (
     delete_all_records,
 )
 from src.database.customtags import import_custom_tags
-from src.database.ignorelist import (
-    import_ignorelists,
-    whitelist_approved_dns_servers,
-    whitelist_approved_ntp_servers,
-)
+from src.database.ignorelist import import_ignorelists
 from src.database.synthetics import delete_aged_synthetics
-from src.utils.locallogging import dump_json, log_error, log_info, log_warn
+from src.utils.locallogging import dump_json, log_error, log_info
 from src.utils.netflow import handle_netflow_v5
 
 if IS_CONTAINER:
@@ -163,32 +159,6 @@ def main():
     if not check_update_database_schema(config_dict):
         raise RuntimeError("Collector database schema initialization failed")
     delete_aged_dbperformance(days=45)
-
-    # Add NTP whitelists if bypass detection is enabled and servers are configured
-    if (
-        config_dict.get("BypassLocalNtpDetection", 0) == 1
-        and config_dict.get("ApprovedLocalNtpServersList", "")
-        and config_dict.get("ApprovedNtpStratumServersList", "")
-    ):
-
-        # Create NTP whitelists
-        if whitelist_approved_ntp_servers(config_dict):
-            log_info(logger, "[INFO] NTP whitelists successfully created.")
-        else:
-            log_warn(logger, "[WARN] Some NTP whitelists could not be created.")
-
-    # Add DNS whitelists if bypass detection is enabled and servers are configured
-    if (
-        config_dict.get("BypassLocalDnsDetection", 0) == 1
-        and config_dict.get("ApprovedLocalDnsServersList", "")
-        and config_dict.get("ApprovedAuthoritativeDnsServersList", "")
-    ):
-
-        # Create DNS whitelists
-        if whitelist_approved_dns_servers(config_dict):
-            log_info(logger, "[INFO] DNS whitelists successfully created.")
-        else:
-            log_warn(logger, "[WARN] Some DNS whitelists could not be created.")
 
     if not config_dict:
         log_error(logger, "[ERROR] Failed to load configuration settings")

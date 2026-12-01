@@ -6,13 +6,14 @@ from src.utils.locallogging import log_error, log_warn
 from src.utils.network import is_ip_in_range
 
 
-def tag_ignorelist(record, ignorelist_entries):
+def tag_ignorelist(record, ignorelist_entries, matched_ignorelist_ids=None):
     """
     Check if a single record matches any ignorelist entry.
 
     Args:
         record: A single flow record
         ignorelist_entries: List of ignorelist entries from src.database
+        matched_ignorelist_ids: Optional set receiving every matching rule ID
 
     Returns:
         str or None: Tag string if the record matches an ignorelist entry, None otherwise
@@ -21,6 +22,7 @@ def tag_ignorelist(record, ignorelist_entries):
     if not ignorelist_entries:
         return None
 
+    tag = None
     for (
         ignorelist_id,
         ignorelist_src_ip,
@@ -36,8 +38,12 @@ def tag_ignorelist(record, ignorelist_entries):
             ignorelist_dst_port,
             ignorelist_protocol,
         ):
-            return f"IgnoreList;IgnoreList_{ignorelist_id};"
-    return None
+            if tag is None:
+                tag = f"IgnoreList;IgnoreList_{ignorelist_id};"
+            if matched_ignorelist_ids is None:
+                return tag
+            matched_ignorelist_ids.add(ignorelist_id)
+    return tag
 
 
 def tag_broadcast(record, broadcast_addresses):
@@ -185,6 +191,7 @@ def apply_tags(
     tag_entries,
     config_dict,
     link_local_range,
+    matched_ignorelist_ids=None,
 ):
     """
     Apply multiple tagging functions to one or more rows. For each row, append the tag to the tags position.
@@ -194,6 +201,7 @@ def apply_tags(
         ignorelist_entries: List of ignorelist entries from the database
         broadcast_addresses: Set of broadcast addresses
         tag_entries: List of custom tag entries
+        matched_ignorelist_ids: Optional set receiving every matching rule ID
 
     Returns:
         record: Updated record with tags
@@ -204,7 +212,9 @@ def apply_tags(
 
     # Apply existing tags
     if ignorelist_entries:
-        ignorelist_tag = tag_ignorelist(record, ignorelist_entries)
+        ignorelist_tag = tag_ignorelist(
+            record, ignorelist_entries, matched_ignorelist_ids
+        )
         if ignorelist_tag:
             record["tags"] += f"{ignorelist_tag}"
 

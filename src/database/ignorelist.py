@@ -1,66 +1,62 @@
 import json
 import logging
 import sqlite3
-from pathlib import Path
+from contextlib import nullcontext
 
-from src.const import TABLE_DB_MAP
 from src.database.alerts import delete_ignorelisted_alerts
-from src.database.allflows import apply_ignorelist_entry, get_tag_statistics
+from src.database.allflows import apply_ignorelist_entry
 from src.database.configuration import get_local_network_cidrs
 from src.database.core import connect_to_db, disconnect_from_db
 from src.utils.locallogging import log_error, log_info, log_warn
 
 _STALE_IGNORELIST_CTE = """
-    WITH RECURSIVE flow_groups AS (
-        SELECT tags, COUNT(*) AS tag_count, COUNT(last_seen) AS seen_count,
-               COUNT(julianday(last_seen)) AS valid_count,
-               MAX(julianday(last_seen)) AS last_seen_jd
-        FROM flow_history.allflows
-        WHERE instr(tags, 'IgnoreList_') > 0
-        GROUP BY tags
-    ),
-    split_tags(tag_count, seen_count, valid_count, last_seen_jd, tag, rest) AS (
-        SELECT tag_count, seen_count, valid_count, last_seen_jd, '', tags || ';'
-        FROM flow_groups
-        UNION ALL
-        SELECT tag_count, seen_count, valid_count, last_seen_jd,
-               TRIM(substr(rest, 1, instr(rest, ';') - 1)),
-               substr(rest, instr(rest, ';') + 1)
-        FROM split_tags
-        WHERE rest != ''
-    ),
-    tag_history AS (
-        SELECT tag, SUM(tag_count) AS tag_count, SUM(seen_count) AS seen_count,
-               SUM(valid_count) AS valid_count,
-               MAX(last_seen_jd) AS last_seen_jd
-        FROM split_tags
-        WHERE tag IN (SELECT 'IgnoreList_' || ignorelist_id FROM ignorelist)
-        GROUP BY tag
-    ),
-    stale_entries AS (
-        SELECT i.ignorelist_id,
-               datetime(h.last_seen_jd) AS last_seen,
+    WITH stale_entries AS (
+        SELECT ignorelist_id, last_seen,
                CASE
-                   WHEN h.tag IS NULL THEN 'no_flow_history'
-                   WHEN h.seen_count = 0 THEN 'unknown_last_seen'
+                   WHEN last_seen IS NULL THEN 'unknown_last_seen'
                    ELSE 'inactive'
                END AS reason
-        FROM ignorelist AS i
-        LEFT JOIN tag_history AS h ON h.tag = 'IgnoreList_' || i.ignorelist_id
-        WHERE h.tag IS NULL OR h.seen_count = 0
-           OR (
-               h.last_seen_jd < julianday(datetime('now', 'localtime', '-30 days'))
-               AND h.tag_count = h.valid_count
-           )
+        FROM ignorelist
+        WHERE last_seen IS NULL
+           OR julianday(last_seen) < julianday(datetime('now', 'localtime', '-30 days'))
     )
 """
 
 
-def _attach_flow_history(conn):
-    flows_path = Path(TABLE_DB_MAP["allflows"]).resolve()
-    if not flows_path.is_file():
-        raise sqlite3.OperationalError("Flow history database does not exist")
-    conn.execute("ATTACH DATABASE ? AS flow_history", (str(flows_path),))
+def update_ignorelist_activity(activity, conn=None):
+    """Persist (first, last, records, packets, bytes) for each matched rule.
+
+    A supplied connection must have the ignorelist DB attached as rule_activity;
+    its transaction belongs to the caller.
+    """
+    if not activity:
+        return
+    owns_connection = conn is None
+    table = "main.ignorelist" if owns_connection else "rule_activity.ignorelist"
+    if owns_connection:
+        conn = connect_to_db("ignorelist")
+    if conn is None:
+        raise sqlite3.OperationalError("Unable to connect to ignorelist database")
+    try:
+        with conn if owns_connection else nullcontext():
+            conn.executemany(
+                f"""
+                UPDATE {table}
+                SET first_seen = MIN(COALESCE(first_seen, ?), ?),
+                    last_seen = MAX(COALESCE(last_seen, ?), ?),
+                    times_seen = times_seen + ?,
+                    packets = packets + ?,
+                    bytes = bytes + ?
+                WHERE ignorelist_id = ? AND ignorelist_enabled = 1
+                """,
+                [
+                    (first, first, last, last, seen, packets, bytes_, identifier)
+                    for identifier, (first, last, seen, packets, bytes_) in activity.items()
+                ],
+            )
+    finally:
+        if owns_connection:
+            disconnect_from_db(conn)
 
 
 def get_ignorelist_snapshot(if_none_match=None):
@@ -268,12 +264,11 @@ def delete_ignorelist_entry(ignorelist_id):
 
 
 def get_stale_ignorelist_entries():
-    """Preview the existing tag-based cleanup without modifying rules or flows."""
+    """Preview rules with null last_seen or activity older than 30 days."""
     conn = connect_to_db("ignorelist")
     if conn is None:
         raise sqlite3.OperationalError("Unable to connect to ignorelist database")
     try:
-        _attach_flow_history(conn)
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
             _STALE_IGNORELIST_CTE
@@ -282,7 +277,8 @@ def get_stale_ignorelist_entries():
                    i.ignorelist_dst_ip AS dst_ip, i.ignorelist_dst_port AS dst_port,
                    i.ignorelist_protocol AS protocol,
                    COALESCE(i.ignorelist_added, i.ignorelist_insert_date) AS added,
-                   i.ignorelist_enabled AS enabled, s.last_seen, s.reason
+                   i.ignorelist_enabled AS enabled, s.last_seen, s.reason,
+                   i.times_seen, i.packets, i.bytes
             FROM ignorelist AS i
             JOIN stale_entries AS s ON s.ignorelist_id = i.ignorelist_id
             ORDER BY i.ignorelist_id
@@ -294,11 +290,7 @@ def get_stale_ignorelist_entries():
 
 
 def delete_stale_ignorelist_entries():
-    """Delete entries with no last-seen date or all tagged flows over 30 days old.
-
-    Entries with no tagged flows or only null last-seen dates are deleted.
-    Mixed known/unknown dates and invalid non-null dates are preserved.
-    """
+    """Delete rules with null last_seen or activity older than 30 days."""
     logger = logging.getLogger(__name__)
     conn = None
     try:
@@ -306,7 +298,6 @@ def delete_stale_ignorelist_entries():
         if not conn:
             raise sqlite3.OperationalError("Unable to connect to ignorelist database")
 
-        _attach_flow_history(conn)
         cursor = conn.cursor()
         cursor.execute(
             _STALE_IGNORELIST_CTE
@@ -463,7 +454,7 @@ def insert_ignorelist_entry(
 def get_ignorelist_for_ip(local_ip):
     """
     Retrieve active ignorelist entries for a specific local IP address,
-    including statistics from the tag statistics.
+    including stored rule activity and counters.
 
     Args:
         local_ip (str): The local IP address to filter by.
@@ -489,7 +480,9 @@ def get_ignorelist_for_ip(local_ip):
         cursor = conn.cursor()
         cursor.execute(
             """
-            SELECT ignorelist_id, ignorelist_src_ip, ignorelist_dst_ip, ignorelist_dst_port, ignorelist_protocol
+            SELECT ignorelist_id, ignorelist_src_ip, ignorelist_dst_ip,
+                   ignorelist_dst_port, ignorelist_protocol, first_seen, last_seen,
+                   times_seen, packets, bytes
             FROM ignorelist
             WHERE ignorelist_enabled = 1 AND (ignorelist_src_ip = ? OR ignorelist_dst_ip = ?)
         """,
@@ -502,18 +495,12 @@ def get_ignorelist_for_ip(local_ip):
             log_info(logger, f"[INFO] No ignorelist entries found for IP {local_ip}")
             return result
 
-        # Get all tag statistics once, instead of querying for each entry
-        tag_stats_all = get_tag_statistics(local_ip)
-
         # Create enhanced entries with statistics
         for entry in ignorelist_entries:
-            ignorelist_id, src_ip, dst_ip, dst_port, protocol = entry
-
-            tag_stats = (
-                tag_stats_all[f"IgnoreList_{ignorelist_id}"]
-                if f"IgnoreList_{ignorelist_id}" in tag_stats_all
-                else {}
-            )
+            (
+                ignorelist_id, src_ip, dst_ip, dst_port, protocol, first_seen,
+                last_seen, times_seen, packets, bytes_
+            ) = entry
 
             # Create enhanced entry
             enhanced_entry = {
@@ -522,9 +509,11 @@ def get_ignorelist_for_ip(local_ip):
                 "dst_ip": dst_ip,
                 "dst_port": dst_port,
                 "protocol": protocol,
-                "times_seen": tag_stats["count"] if tag_stats else 0,
-                "first_seen": tag_stats["first_seen"] if tag_stats else None,
-                "last_seen": tag_stats["last_seen"] if tag_stats else None,
+                "times_seen": times_seen,
+                "packets": packets,
+                "bytes": bytes_,
+                "first_seen": first_seen,
+                "last_seen": last_seen,
             }
 
             result.append(enhanced_entry)
