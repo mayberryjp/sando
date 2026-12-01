@@ -652,11 +652,20 @@ values are eligible immediately; there is no grace period or creation-date
 fallback. To accumulate an initial activity window, manually avoid cleanup for
 the first 30 days.
 
-This change provides the new schema definition only: it does not migrate
-existing ignore-list databases or backfill timestamps from flow history.
-Deploy with an ignore-list database initialized using the new schema, including
-the counter columns and policy-only update trigger. The conditional policy
-response remains unchanged and does not include activity timestamps or counters.
+Primary collector startup automatically performs an additive schema-only upgrade
+for existing ignore-list databases. It preserves all rules and existing activity,
+adds missing timestamps as null and missing counters as zero, and replaces the
+legacy update trigger so activity changes do not invalidate the policy ETag.
+Repeated startup does not reset activity or counters. Upgrade failures are logged
+and prevent the collector from declaring initialization complete.
+
+Deploy the updated backend and restart its services, including the primary
+collector, to apply this repair. Do not delete or recreate the database. There is
+no historical backfill or traffic recalculation. Continue to avoid cleanup during
+the initial activity-collection window: null `last_seen` remains immediately
+eligible. Host allow-list query failures return an API error rather than an empty
+successful list. The conditional policy response remains unchanged and does not
+include activity timestamps or counters.
 
 ---
 

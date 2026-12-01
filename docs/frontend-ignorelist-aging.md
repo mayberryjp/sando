@@ -39,9 +39,11 @@ required.
 - Timestamps and counters describe the entire rule, not activity limited to the
   host whose detail page is open or the selected chart time range.
 
-There is no backfill or migration. A null timestamp means no observation has
+There is no historical backfill. Backend startup upgrades the schema while
+preserving all rules and any existing activity. Missing timestamps start as null
+and missing counters start at zero. A null timestamp means no observation has
 been recorded by the new tracking, not proof that the rule never matched before.
-Counters start at zero and do not include historical traffic. Deleting and
+Counters do not include traffic predating their initialization. Deleting and
 recreating a rule starts new activity and counter totals.
 
 ### Timestamp display
@@ -131,6 +133,9 @@ Its date fields and `times_seen` now come from stored rule activity.
   reconstruct them, or reset them when flow history is cleared.
 - Refresh host details on opening the page and through the existing activity
   refresh mechanism, independently of policy ETag results.
+- Database and query failures return HTTP 500 with a JSON `error` field. Show
+  an error state, not "No allow rules"; only a successful empty array means
+  no matching rules were found.
 
 ### 3. Cleanup preview: `GET /api/ignorelist/stale`
 
@@ -263,6 +268,7 @@ see the [port-value handoff](frontend-ignorelist-port-zero.md).
 | Disabled rule is stale | Preview includes it and marks it disabled |
 | Preview returns `[]` | Show a genuine no-candidates state |
 | Preview returns HTTP 500 | Show an error, not "No stale rules" |
+| Host details return HTTP 500 | Show an error, not an empty allow-list state |
 | Traffic changes between preview and DELETE | Accept server count; refresh instead of assuming preview IDs were deleted |
 | Cleanup deletes zero rules | Show zero; do not substitute preview count |
 | Cleanup returns HTTP 500 | Show failure; no success notification |
@@ -271,8 +277,14 @@ see the [port-value handoff](frontend-ignorelist-port-zero.md).
 
 ## Deployment boundary
 
-The backend change supplies a new schema definition only, with nullable activity
-timestamps, integer counters defaulting to zero, and a policy-only update trigger.
-It does not upgrade existing databases or backfill activity. Coordinate deployment
-against a correctly initialized backend schema; the frontend must not attempt
-schema repair or synthesize activity.
+Deploy the updated backend and restart its services, including the primary
+collector. Primary collector startup automatically adds missing activity columns
+and replaces the legacy ETag update trigger. Rules, existing timestamps, counters,
+and policy revision tokens are preserved; the upgrade itself does not change the
+policy representation. Repeated startup does not reset activity.
+
+This is a schema-only upgrade: missing timestamps are null, missing counters are
+zero, and historical traffic is not backfilled or recalculated. Do not delete or
+recreate the database. The frontend must not attempt schema repair or synthesize
+activity. Operators should still manually avoid cleanup during the initial
+30-day activity-collection window.

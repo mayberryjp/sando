@@ -19,6 +19,7 @@ from src.database.ignorelist import (
     delete_stale_ignorelist_entries,
     get_ignorelist,
     import_ignorelists,
+    initialize_ignorelist_database,
     update_ignorelist_activity,
 )
 from src.routers.ignorelist import setup_ignorelist_routes
@@ -672,6 +673,103 @@ class IgnorelistConditionalGetTests(unittest.TestCase):
         self.assertNotEqual(headers["ETag"], etag)
         self.assertEqual(json.loads(body)[0]["dst_port"], 80)
 
+    def test_legacy_schema_upgrade_preserves_rules_without_backfilling_activity(self):
+        for existing_timestamps in (False, True):
+            with self.subTest(existing_timestamps=existing_timestamps):
+                extra_columns = (
+                    ", first_seen TEXT, last_seen TEXT" if existing_timestamps else ""
+                )
+                self.conn.executescript(
+                    f"""
+                    DROP TABLE ignorelist;
+                    CREATE TABLE ignorelist (
+                        ignorelist_id TEXT PRIMARY KEY,
+                        ignorelist_src_ip TEXT,
+                        ignorelist_dst_ip TEXT,
+                        ignorelist_dst_port INTEGER,
+                        ignorelist_protocol INTEGER,
+                        ignorelist_insert_date TEXT,
+                        ignorelist_enabled INTEGER DEFAULT 1,
+                        ignorelist_description TEXT,
+                        ignorelist_added TEXT
+                        {extra_columns}
+                    );
+                    CREATE TRIGGER ignorelist_revision_update
+                    AFTER UPDATE ON ignorelist
+                    BEGIN
+                        UPDATE ignorelist_revision
+                        SET token = lower(hex(randomblob(32))) WHERE id = 1;
+                    END;
+                    """
+                )
+                self.insert_entry()
+                expected_first = "2026-11-20 10:00:00" if existing_timestamps else None
+                expected_last = "2026-11-21 11:00:00" if existing_timestamps else None
+                if existing_timestamps:
+                    self.conn.execute(
+                        "UPDATE ignorelist SET first_seen = ?, last_seen = ?",
+                        (expected_first, expected_last),
+                    )
+                    self.conn.commit()
+                policy = self.request()
+                status, _, body = self.request(path="/api/ignorelist/ip/10.0.0.1")
+                self.assertEqual(status, 500)
+                self.assertIn("error", json.loads(body))
+                with self.assertRaisesRegex(sqlite3.OperationalError, "no such column"):
+                    update_ignorelist_activity(
+                        {"rule": ("2026-12-01 10:00:00", "2026-12-01 11:00:00", 1, 2, 200)}
+                    )
+
+                legacy_columns = self.conn.execute("PRAGMA table_info(ignorelist)").fetchall()
+                with patch(
+                    "src.database.ignorelist.CONST_CREATE_IGNORELIST_UPDATE_TRIGGER_SQL",
+                    "invalid trigger SQL",
+                ), self.assertRaises(sqlite3.OperationalError):
+                    initialize_ignorelist_database()
+                self.assertEqual(
+                    self.conn.execute("PRAGMA table_info(ignorelist)").fetchall(),
+                    legacy_columns,
+                )
+                self.assertEqual(self.request(), policy)
+
+                initialize_ignorelist_database()
+                self.assertEqual(self.request(), policy)
+                self.assertEqual(
+                    self.conn.execute(
+                        "SELECT first_seen, last_seen, times_seen, packets, bytes "
+                        "FROM ignorelist"
+                    ).fetchall(),
+                    [(expected_first, expected_last, 0, 0, 0)],
+                )
+                status, _, body = self.request(path="/api/ignorelist/ip/10.0.0.1")
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(body)[0]["id"], "rule")
+                self.assertEqual(self.request(path="/api/ignorelist/stale")[0], 200)
+                update_ignorelist_activity(
+                    {"rule": ("2026-12-01 10:00:00", "2026-12-01 11:00:00", 1, 2, 200)}
+                )
+                self.assertEqual(self.request(), policy)
+                stored_activity = self.conn.execute(
+                    "SELECT first_seen, last_seen, times_seen, packets, bytes FROM ignorelist"
+                ).fetchall()
+                initialize_ignorelist_database()
+                self.assertEqual(
+                    self.conn.execute(
+                        "SELECT first_seen, last_seen, times_seen, packets, bytes FROM ignorelist"
+                    ).fetchall(),
+                    stored_activity,
+                )
+                self.assertEqual(self.request(), policy)
+                self.conn.execute("UPDATE ignorelist SET ignorelist_dst_port = 80")
+                self.conn.commit()
+                self.assertNotEqual(self.request()[1]["ETag"], policy[1]["ETag"])
+
+    def test_host_details_database_failure_returns_error_not_empty_success(self):
+        with patch("src.database.ignorelist.connect_to_db", return_value=None):
+            status, _, body = self.request(path="/api/ignorelist/ip/10.0.0.1")
+        self.assertEqual(status, 500)
+        self.assertIn("error", json.loads(body))
+
     def test_restored_database_does_not_repeat_future_tokens(self):
         self.insert_entry()
         backup = sqlite3.connect(":memory:")
@@ -950,9 +1048,7 @@ class StaleIgnorelistTests(unittest.TestCase):
             cleanup.callback(entries.close)
             entries.executescript(CONST_CREATE_IGNORELIST_SQL)
             # Freeze SQLite's clock so the exact boundary cannot race the assertion.
-            entries.create_function(
-                "datetime", -1, lambda *args: "2026-11-01 10:00:00"
-            )
+            entries.create_function("datetime", -1, lambda *args: "2026-11-01 10:00:00")
             entries.executemany(
                 "INSERT INTO ignorelist (ignorelist_id, last_seen) VALUES (?, ?)",
                 [

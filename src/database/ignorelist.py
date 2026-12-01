@@ -3,6 +3,11 @@ import logging
 import sqlite3
 from contextlib import nullcontext
 
+from src.const import (
+    CONST_CREATE_IGNORELIST_SQL,
+    CONST_CREATE_IGNORELIST_UPDATE_TRIGGER_SQL,
+    TABLE_DB_MAP,
+)
 from src.database.alerts import delete_ignorelisted_alerts
 from src.database.allflows import apply_ignorelist_entry
 from src.database.configuration import get_local_network_cidrs
@@ -21,6 +26,39 @@ _STALE_IGNORELIST_CTE = """
            OR julianday(last_seen) < julianday(datetime('now', 'localtime', '-30 days'))
     )
 """
+
+
+def initialize_ignorelist_database():
+    """Create or upgrade rule storage without backfilling observed activity."""
+    logger = logging.getLogger(__name__)
+    conn = None
+    try:
+        conn = sqlite3.connect(TABLE_DB_MAP["ignorelist"], timeout=30)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(CONST_CREATE_IGNORELIST_SQL)
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(ignorelist)")}
+            for name, definition in (
+                ("first_seen", "TEXT"),
+                ("last_seen", "TEXT"),
+                ("times_seen", "INTEGER NOT NULL DEFAULT 0"),
+                ("packets", "INTEGER NOT NULL DEFAULT 0"),
+                ("bytes", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if name not in columns:
+                    conn.execute(
+                        f"ALTER TABLE ignorelist ADD COLUMN {name} {definition}"
+                    )
+            conn.execute("DROP TRIGGER IF EXISTS ignorelist_revision_update")
+            conn.execute(CONST_CREATE_IGNORELIST_UPDATE_TRIGGER_SQL)
+        log_info(logger, "[INFO] Ignorelist schema initialized successfully")
+    except sqlite3.Error as error:
+        log_error(logger, f"[ERROR] Failed to initialize ignorelist schema: {error}")
+        raise
+    finally:
+        if conn:
+            disconnect_from_db(conn)
 
 
 def update_ignorelist_activity(activity, conn=None):
@@ -51,7 +89,13 @@ def update_ignorelist_activity(activity, conn=None):
                 """,
                 [
                     (first, first, last, last, seen, packets, bytes_, identifier)
-                    for identifier, (first, last, seen, packets, bytes_) in activity.items()
+                    for identifier, (
+                        first,
+                        last,
+                        seen,
+                        packets,
+                        bytes_,
+                    ) in activity.items()
                 ],
             )
     finally:
@@ -462,7 +506,8 @@ def get_ignorelist_for_ip(local_ip):
     Returns:
         list: List of dictionaries containing ignorelist entries with flow statistics
               for the specified local IP address.
-              Returns an empty list if no entries are found or if there's an error.
+              Returns an empty list if no entries are found.
+        Database and query failures are raised to the API handler.
     """
     logger = logging.getLogger(__name__)
     result = []
@@ -475,7 +520,7 @@ def get_ignorelist_for_ip(local_ip):
                 logger,
                 f"[ERROR] Unable to connect to ignorelist database for IP {local_ip}",
             )
-            return result
+            raise sqlite3.OperationalError("Unable to connect to ignorelist database")
 
         cursor = conn.cursor()
         cursor.execute(
@@ -498,8 +543,16 @@ def get_ignorelist_for_ip(local_ip):
         # Create enhanced entries with statistics
         for entry in ignorelist_entries:
             (
-                ignorelist_id, src_ip, dst_ip, dst_port, protocol, first_seen,
-                last_seen, times_seen, packets, bytes_
+                ignorelist_id,
+                src_ip,
+                dst_ip,
+                dst_port,
+                protocol,
+                first_seen,
+                last_seen,
+                times_seen,
+                packets,
+                bytes_,
             ) = entry
 
             # Create enhanced entry
@@ -529,13 +582,13 @@ def get_ignorelist_for_ip(local_ip):
             logger,
             f"[ERROR] Database error retrieving ignorelist for IP {local_ip}: {e}",
         )
-        return result
+        raise
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error retrieving ignorelist for IP {local_ip}: {e}",
         )
-        return result
+        raise
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)

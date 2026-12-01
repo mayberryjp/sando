@@ -18,7 +18,6 @@ from src.const import (
     CONST_CREATE_DNSQUERIES_SQL,
     CONST_CREATE_EXPLORE_SQL,
     CONST_CREATE_GEOLOCATION_SQL,
-    CONST_CREATE_IGNORELIST_SQL,
     CONST_CREATE_IPASN_SQL,
     CONST_CREATE_LOCALHOSTS_SQL,
     CONST_CREATE_NEWFLOWS_SQL,
@@ -53,7 +52,7 @@ from src.database.core import (
     delete_all_records,
 )
 from src.database.customtags import import_custom_tags
-from src.database.ignorelist import import_ignorelists
+from src.database.ignorelist import import_ignorelists, initialize_ignorelist_database
 from src.database.synthetics import delete_aged_synthetics
 from src.utils.locallogging import dump_json, log_error, log_info
 from src.utils.netflow import handle_netflow_v5
@@ -106,7 +105,7 @@ def main():
         )
         delete_all_records("configuration")
         config_dict = init_configurations_from_sitepy()
-        create_table(CONST_CREATE_IGNORELIST_SQL, "ignorelist")
+        initialize_ignorelist_database()
         create_table(CONST_CREATE_CUSTOMTAGS_SQL, "customtags")
         import_ignorelists(config_dict)
         import_custom_tags(config_dict)
@@ -121,7 +120,7 @@ def main():
     create_table(CONST_CREATE_SERVICES_SQL, "services")
     create_table(CONST_CREATE_ACTIONS_SQL, "actions")
     create_table(CONST_CREATE_CONFIG_SQL, "configuration")
-    create_table(CONST_CREATE_IGNORELIST_SQL, "ignorelist")
+    initialize_ignorelist_database()
     create_table(CONST_CREATE_CUSTOMTAGS_SQL, "customtags")
     create_table(CONST_CREATE_TRAFFICSTATS_SQL, "trafficstats")
     create_table(CONST_CREATE_SENDERSTATS_SQL, "senderstats")

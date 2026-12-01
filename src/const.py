@@ -240,7 +240,18 @@ CONST_CREATE_ALERTS_SQL = """
     CREATE INDEX IF NOT EXISTS idx_alerts_ip_address ON alerts(ip_address);
 """
 
-CONST_CREATE_IGNORELIST_SQL = """
+CONST_CREATE_IGNORELIST_UPDATE_TRIGGER_SQL = """
+    CREATE TRIGGER IF NOT EXISTS ignorelist_revision_update
+    AFTER UPDATE OF ignorelist_id, ignorelist_src_ip, ignorelist_dst_ip,
+                    ignorelist_dst_port, ignorelist_protocol, ignorelist_insert_date,
+                    ignorelist_enabled, ignorelist_description, ignorelist_added
+    ON ignorelist
+    BEGIN
+        UPDATE ignorelist_revision SET token = lower(hex(randomblob(32))) WHERE id = 1;
+    END;
+"""
+
+CONST_CREATE_IGNORELIST_SQL = f"""
     BEGIN;
     CREATE TABLE IF NOT EXISTS ignorelist (
         ignorelist_id TEXT PRIMARY KEY,
@@ -270,14 +281,7 @@ CONST_CREATE_IGNORELIST_SQL = """
     BEGIN
         UPDATE ignorelist_revision SET token = lower(hex(randomblob(32))) WHERE id = 1;
     END;
-    CREATE TRIGGER IF NOT EXISTS ignorelist_revision_update
-    AFTER UPDATE OF ignorelist_id, ignorelist_src_ip, ignorelist_dst_ip,
-                    ignorelist_dst_port, ignorelist_protocol, ignorelist_insert_date,
-                    ignorelist_enabled, ignorelist_description, ignorelist_added
-    ON ignorelist
-    BEGIN
-        UPDATE ignorelist_revision SET token = lower(hex(randomblob(32))) WHERE id = 1;
-    END;
+    {CONST_CREATE_IGNORELIST_UPDATE_TRIGGER_SQL}
     CREATE TRIGGER IF NOT EXISTS ignorelist_revision_delete
     AFTER DELETE ON ignorelist
     BEGIN

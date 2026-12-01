@@ -38,8 +38,12 @@ from src.database.geolocation import (
     get_country_by_ip_int,
     insert_geolocation,
 )
+from src.database.ignorelist import (
+    get_ignorelist,
+    initialize_ignorelist_database,
+    update_ignorelist_activity,
+)
 from src.database.ipasn import get_asn_for_ip, insert_asn_records_batch
-from src.database.ignorelist import get_ignorelist, update_ignorelist_activity
 from src.database.newflows import get_new_flows
 from src.database.reputation import get_all_reputation_records, insert_reputation
 from src.database.senderstats import (
@@ -173,11 +177,29 @@ class FlowCollectorTests(unittest.TestCase):
             )
             parser = IPFIXDecoder().parse_packet
         process_flow_batch(
-            [(packet, ("192.0.2.1", 12345))], parser, source, source,
-            self.config, ignorelist,
+            [(packet, ("192.0.2.1", 12345))],
+            parser,
+            source,
+            source,
+            self.config,
+            ignorelist,
         )
 
     def test_both_collectors_upsert_the_same_flow_without_overwriting_metrics(self):
+        with closing(sqlite3.connect(self.mapping["ignorelist"])) as conn, conn:
+            conn.executescript(
+                """
+                DROP TABLE ignorelist;
+                CREATE TABLE ignorelist (
+                    ignorelist_id TEXT PRIMARY KEY, ignorelist_src_ip TEXT,
+                    ignorelist_dst_ip TEXT, ignorelist_dst_port INTEGER,
+                    ignorelist_protocol INTEGER, ignorelist_insert_date TEXT,
+                    ignorelist_enabled INTEGER DEFAULT 1,
+                    ignorelist_description TEXT, ignorelist_added TEXT
+                );
+                """
+            )
+        initialize_ignorelist_database()
         with closing(sqlite3.connect(self.mapping["ignorelist"])) as conn, conn:
             conn.execute(
                 "INSERT INTO ignorelist (ignorelist_id, ignorelist_src_ip, "
@@ -192,7 +214,9 @@ class FlowCollectorTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as executor:
             list(executor.map(ingest_matching, ("netflow", "ipfix")))
         self.assertEqual(
-            self.query("ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"),
+            self.query(
+                "ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"
+            ),
             [(2, 5, 500)],
         )
         rows = get_new_flows()
@@ -322,14 +346,22 @@ class FlowCollectorTests(unittest.TestCase):
                 "BEGIN SELECT RAISE(ABORT, 'temporary write failure'); END"
             )
         packets = [
-            (make_netflow_packet(dst=f"8.8.8.{index}"), ("192.0.2.1", 12345), time.time())
+            (
+                make_netflow_packet(dst=f"8.8.8.{index}"),
+                ("192.0.2.1", 12345),
+                time.time(),
+            )
             for index in (1, 2)
         ]
         rules = get_ignorelist()
         with self.assertRaisesRegex(sqlite3.IntegrityError, "temporary write failure"):
             process_flow_batch(
-                packets, parse_netflow_v5_packet, "NetFlow v5", "netflow",
-                self.config, rules,
+                packets,
+                parse_netflow_v5_packet,
+                "NetFlow v5",
+                "netflow",
+                self.config,
+                rules,
             )
         self.assertEqual(self.query("newflows", "SELECT * FROM newflows"), [])
         self.assertEqual(
@@ -342,11 +374,17 @@ class FlowCollectorTests(unittest.TestCase):
         with closing(sqlite3.connect(self.mapping["newflows"])) as conn, conn:
             conn.execute("DROP TRIGGER fail_second_flow")
         process_flow_batch(
-            packets, parse_netflow_v5_packet, "NetFlow v5", "netflow",
-            self.config, rules,
+            packets,
+            parse_netflow_v5_packet,
+            "NetFlow v5",
+            "netflow",
+            self.config,
+            rules,
         )
         self.assertEqual(
-            self.query("ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"),
+            self.query(
+                "ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"
+            ),
             [(2, 4, 400)],
         )
         self.assertEqual(
@@ -387,7 +425,9 @@ class FlowCollectorTests(unittest.TestCase):
             [(1, 1)],
         )
         self.assertEqual(
-            self.query("ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"),
+            self.query(
+                "ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"
+            ),
             [(1, 2, 200)],
         )
 
@@ -443,7 +483,11 @@ class FlowCollectorTests(unittest.TestCase):
                             (packet, ("192.0.2.1", 12345), received_at + 60),
                             (packet, ("192.0.2.1", 12345), received_at),
                         ],
-                        parser, source, source, self.config, get_ignorelist(),
+                        parser,
+                        source,
+                        source,
+                        self.config,
+                        get_ignorelist(),
                     )
                 first, last = [
                     datetime.fromtimestamp(received_at + offset).strftime(
@@ -451,7 +495,9 @@ class FlowCollectorTests(unittest.TestCase):
                     )
                     for offset in (0, 60)
                 ]
-                count_packets, count_bytes = (4, 400) if source == "netflow" else (6, 600)
+                count_packets, count_bytes = (
+                    (4, 400) if source == "netflow" else (6, 600)
+                )
                 update_activity.assert_called_once()
                 self.assertEqual(
                     update_activity.call_args.args[0],
@@ -488,9 +534,9 @@ class FlowCollectorTests(unittest.TestCase):
             )
         exporter = ("192.0.2.1", 12345)
         received_at = time.time()
-        forward = parse_netflow_v5_packet(
-            make_netflow_packet(), exporter, received_at
-        )[0]
+        forward = parse_netflow_v5_packet(make_netflow_packet(), exporter, received_at)[
+            0
+        ]
         reply = dict(
             forward,
             src_ip=forward["dst_ip"],
@@ -503,10 +549,15 @@ class FlowCollectorTests(unittest.TestCase):
         process_flow_batch(
             [(b"", exporter, received_at)],
             lambda *args: [forward, reply],
-            "NetFlow v5", "netflow", self.config, get_ignorelist(),
+            "NetFlow v5",
+            "netflow",
+            self.config,
+            get_ignorelist(),
         )
         self.assertEqual(
-            self.query("ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"),
+            self.query(
+                "ignorelist", "SELECT times_seen, packets, bytes FROM ignorelist"
+            ),
             [(2, 5, 500)],
         )
 
@@ -523,8 +574,11 @@ class FlowCollectorTests(unittest.TestCase):
         ):
             process_flow_batch(
                 [(make_netflow_packet(), ("192.0.2.1", 12345), time.time())],
-                parse_netflow_v5_packet, "NetFlow v5", "netflow",
-                self.config, get_ignorelist(),
+                parse_netflow_v5_packet,
+                "NetFlow v5",
+                "netflow",
+                self.config,
+                get_ignorelist(),
             )
         self.assertEqual(
             self.query(
