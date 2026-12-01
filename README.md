@@ -629,6 +629,10 @@ rule has never matched before history was deleted. No candidates returns `[]`;
 database failures return HTTP `500` with an `error` object. Preview results can
 change before a subsequent DELETE if traffic or rules change.
 
+Both cleanup endpoints aggregate repeated tag strings before splitting their
+tokens, reducing work on large flow histories. They still scan stored history
+on each request; no cached activity data or schema migration is required.
+
 `DELETE /api/ignorelist/stale` removes allow rules with no tagged flow history,
 rules whose tagged flows all have a null `last_seen`, and rules whose tagged flows
 all have valid last-seen dates older than 30 days. Rules with recent activity,

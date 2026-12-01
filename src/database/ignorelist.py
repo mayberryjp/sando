@@ -11,22 +11,30 @@ from src.database.core import connect_to_db, disconnect_from_db
 from src.utils.locallogging import log_error, log_info, log_warn
 
 _STALE_IGNORELIST_CTE = """
-    WITH RECURSIVE split_tags(last_seen, tag, rest) AS (
-        SELECT last_seen, '', tags || ';'
+    WITH RECURSIVE flow_groups AS (
+        SELECT tags, COUNT(*) AS tag_count, COUNT(last_seen) AS seen_count,
+               COUNT(julianday(last_seen)) AS valid_count,
+               MAX(julianday(last_seen)) AS last_seen_jd
         FROM flow_history.allflows
-        WHERE tags IS NOT NULL AND tags != ''
+        WHERE instr(tags, 'IgnoreList_') > 0
+        GROUP BY tags
+    ),
+    split_tags(tag_count, seen_count, valid_count, last_seen_jd, tag, rest) AS (
+        SELECT tag_count, seen_count, valid_count, last_seen_jd, '', tags || ';'
+        FROM flow_groups
         UNION ALL
-        SELECT last_seen, TRIM(substr(rest, 1, instr(rest, ';') - 1)),
+        SELECT tag_count, seen_count, valid_count, last_seen_jd,
+               TRIM(substr(rest, 1, instr(rest, ';') - 1)),
                substr(rest, instr(rest, ';') + 1)
         FROM split_tags
         WHERE rest != ''
     ),
     tag_history AS (
-        SELECT tag, COUNT(*) AS tag_count, COUNT(last_seen) AS seen_count,
-               COUNT(julianday(last_seen)) AS valid_count,
-               MAX(julianday(last_seen)) AS last_seen_jd
+        SELECT tag, SUM(tag_count) AS tag_count, SUM(seen_count) AS seen_count,
+               SUM(valid_count) AS valid_count,
+               MAX(last_seen_jd) AS last_seen_jd
         FROM split_tags
-        WHERE tag != ''
+        WHERE tag IN (SELECT 'IgnoreList_' || ignorelist_id FROM ignorelist)
         GROUP BY tag
     ),
     stale_entries AS (

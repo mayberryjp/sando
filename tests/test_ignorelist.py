@@ -132,7 +132,9 @@ class IgnorelistDirectionTests(unittest.TestCase):
             ],
         )
 
-    def test_reverse_initiation_reaches_outbound_detection_but_allowed_flow_does_not(self):
+    def test_reverse_initiation_reaches_outbound_detection_but_allowed_flow_does_not(
+        self,
+    ):
         from src.utils.detections import run_detectors
 
         rule = ("direction", "10.4.60.13", "10.4.20.13", 5555, 6)
@@ -148,13 +150,21 @@ class IgnorelistDirectionTests(unittest.TestCase):
             )
             rows.append(
                 [
-                    src, dst, sport, dport, 6, 1, 100, None, None, None, 1,
+                    src,
+                    dst,
+                    sport,
+                    dport,
+                    6,
+                    1,
+                    100,
+                    None,
+                    None,
+                    None,
+                    1,
                     tag_ignorelist(record, [rule]) or "",
                 ]
             )
-        with patch(
-            "src.detect.detect_new_outbound_connections.handle_alert"
-        ) as alert:
+        with patch("src.detect.detect_new_outbound_connections.handle_alert") as alert:
             run_detectors(
                 rows,
                 {
@@ -695,6 +705,71 @@ class StaleIgnorelistTests(unittest.TestCase):
             )
         )
         return int(statuses[0].split()[0]), json.loads(body)
+
+    def test_repeated_tag_groups_preserve_date_counts_and_latest_activity(self):
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
+            entries_path = Path(directory) / "ignorelist.db"
+            flows_path = Path(directory) / "flows.db"
+            entries = sqlite3.connect(entries_path)
+            flows = sqlite3.connect(flows_path)
+            cleanup.callback(entries.close)
+            cleanup.callback(flows.close)
+            entries.executescript(CONST_CREATE_IGNORELIST_SQL)
+            flows.execute("CREATE TABLE allflows (tags TEXT, last_seen TEXT)")
+            identifiers = ("old", "recent", "mixed", "invalid", "unknown", "unseen")
+            entries.executemany(
+                "INSERT INTO ignorelist (ignorelist_id) VALUES (?)",
+                [(name,) for name in identifiers],
+            )
+            for name in ("old", "recent", "mixed", "invalid"):
+                flows.executemany(
+                    "INSERT INTO allflows VALUES (?, ?)",
+                    [(f"Other; IgnoreList_{name} ;Extra", "2000-01-01 00:00:00")]
+                    * 5,
+                )
+            flows.executemany(
+                "INSERT INTO allflows VALUES (?, ?)",
+                [
+                    ("Other; IgnoreList_old ;Extra", "2001-01-01 00:00:00"),
+                    ("IgnoreList_old;IgnoreList_old;Other", "2002-01-01 00:00:00"),
+                    ("Other; IgnoreList_recent ;Extra", "2099-01-01 00:00:00"),
+                    ("IgnoreList_recent;Other", "2000-01-01 00:00:00"),
+                    ("Other; IgnoreList_mixed ;Extra", None),
+                    ("Other; IgnoreList_invalid ;Extra", "invalid"),
+                    ("Other;IgnoreList_unknown;Extra", None),
+                    ("Other;IgnoreList_unknown;Extra", None),
+                    ("Other;IgnoreList_unknown", None),
+                    ("IgnoreList_unseen_long", "2099-01-01 00:00:00"),
+                    ("Other;Extra", "invalid"),
+                ],
+            )
+            entries.commit()
+            flows.commit()
+            with patch.dict(
+                "src.database.ignorelist.TABLE_DB_MAP",
+                {"ignorelist": str(entries_path), "allflows": str(flows_path)},
+            ):
+                status, body = self.request_preview()
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    [
+                        (row["ignorelist_id"], row["last_seen"], row["reason"])
+                        for row in body
+                    ],
+                    [
+                        ("old", "2002-01-01 00:00:00", "inactive"),
+                        ("unknown", None, "unknown_last_seen"),
+                        ("unseen", None, "no_flow_history"),
+                    ],
+                )
+                self.assertEqual(delete_stale_ignorelist_entries(), 3)
+                self.assertEqual(
+                    {
+                        row[0]
+                        for row in entries.execute("SELECT ignorelist_id FROM ignorelist")
+                    },
+                    {"recent", "mixed", "invalid"},
+                )
 
     def test_preview_returns_cleanup_candidates_without_mutating_history_or_policy(
         self,

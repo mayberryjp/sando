@@ -15,7 +15,9 @@ def matches_ignorelist_flow(record, src_ip, dst_ip, dst_port, protocol):
     )
 
 
-def build_ignorelist_flow_filter(src_ip, dst_ip, dst_port, protocol, *, flow_json=False):
+def build_ignorelist_flow_filter(
+    src_ip, dst_ip, dst_port, protocol, *, flow_json=False
+):
     """Build the same service/reply predicate for stored flows or alert flow JSON."""
     columns = (
         tuple(f"json_extract(flow, '$[{index}]')" for index in range(5))
