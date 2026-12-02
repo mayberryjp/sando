@@ -317,6 +317,52 @@ class DockerHostTests(unittest.TestCase):
     def update(self, payload, ip="192.0.2.40"):
         return self.request("PUT", f"/api/localhosts/{ip}", payload)
 
+    def test_assign_ip_to_dhcp_only_host_updates_only_matching_device(self):
+        mac = "02:00:0A:00:14:1C"
+        other_mac = "02:00:0A:00:14:1D"
+        self.assertTrue(localhosts.insert_localhost_basic_by_mac(other_mac))
+        for identifier in (mac, "10.0.20.28"):
+            with self.subTest(identifier=identifier):
+                self.conn.execute(
+                    "DELETE FROM localhosts WHERE mac_address = ?", (mac,)
+                )
+                self.conn.commit()
+                self.assertTrue(localhosts.insert_localhost_basic_by_mac(mac))
+                before = self.conn.execute(
+                    "SELECT first_seen FROM localhosts WHERE mac_address = ?", (mac,)
+                ).fetchone()
+                status, body = self.update(
+                    {
+                        "ip_address": "10.0.20.28",
+                        "mac_address": mac,
+                        "local_description": "DHCP device",
+                        "icon": "DESKTOP",
+                        "ip6_address": "2001:db8::28",
+                        "domain_name": "device.example.com",
+                        "alert_if_offline": False,
+                    },
+                    ip=identifier,
+                )
+                self.assertEqual(status, 200, body)
+                status, host = self.request("GET", f"/api/localhosts/{mac}")
+                self.assertEqual(status, 200)
+                self.assertEqual(host["ip_address"], "10.0.20.28")
+                self.assertEqual(host["local_description"], "DHCP device")
+                self.assertEqual(host["icon"], "DESKTOP")
+                self.assertEqual(host["acknowledged"], 1)
+                self.assertEqual(host["first_seen"], before[0])
+                self.assertEqual(host["ip6_address"], "2001:db8::28")
+                self.assertEqual(host["domain_name"], "device.example.com")
+                self.assertEqual(host["alert_if_offline"], 0)
+                self.assertEqual(
+                    self.conn.execute(
+                        "SELECT ip_address, acknowledged FROM localhosts "
+                        "WHERE mac_address = ?",
+                        (other_mac,),
+                    ).fetchone(),
+                    (None, 0),
+                )
+
     def test_connected_network_metadata_is_consistent_across_host_readers(self):
         scopes = [
             {"cidr": "10.0.0.0/8", "firewall_interface_name": "BROAD"},

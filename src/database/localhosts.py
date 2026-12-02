@@ -406,7 +406,8 @@ def classify_localhost(
         management_link (str): Management link for the device
         mac_address (str, optional): The MAC address to update (if provided)
         docker_host: Server inventory IP, None to clear, or omitted to preserve.
-        identifier: Original IP or MAC when changing the device's IP.
+        identifier: Original IP or MAC when changing the device's IP, including
+            DHCP-discovered devices without an IP.
 
     Returns:
         bool: True if the classification was successful, False otherwise
@@ -426,7 +427,7 @@ def classify_localhost(
         with conn:
             cursor.execute(
                 """
-                SELECT ip_address, icon, docker_host FROM localhosts
+                SELECT rowid, ip_address, icon, docker_host FROM localhosts
                 WHERE ip_address = ? OR mac_address = ? OR mac_address = ?
                 """,
                 (identifier, identifier, mac_address_upper),
@@ -434,7 +435,7 @@ def classify_localhost(
             current = cursor.fetchone()
             if current is None:
                 raise LookupError(f"No local host found with IP or MAC: {identifier}")
-            old_ip, current_icon, current_docker_host = current
+            host_rowid, old_ip, current_icon, current_docker_host = current
             icon = current_icon if icon is None else icon
             if icon == "DOCKER CONTAINER":
                 icon = "DOCKER_CONTAINER"
@@ -470,7 +471,7 @@ def classify_localhost(
                 UPDATE localhosts
                 SET local_description = ?, icon = ?, acknowledged = 1,
                     management_link = ?, mac_address = ?, ip_address = ?, docker_host = ?
-                WHERE ip_address = ?
+                WHERE rowid = ?
                 """,
                 (
                     description,
@@ -479,7 +480,7 @@ def classify_localhost(
                     mac_address_upper,
                     ip_address,
                     docker_host,
-                    old_ip,
+                    host_rowid,
                 ),
             )
             cursor.execute(
