@@ -682,6 +682,7 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `RouterFlowsDetection` | `0` | Detect flows involving configured router IPs. |
 | `ForeignFlowsDetection` | `0` | Detect non-local or foreign flows. |
 | `NewOutboundDetection` | `0` | Detect new outbound connections. |
+| `NewInboundDetection` | `0` | Detect non-local clients connecting to local servers. |
 | `GeolocationFlowsDetection` | `0` | Detect flows involving banned countries. |
 | `BypassLocalDnsDetection` | `0` | Detect clients bypassing approved local DNS servers. |
 | `IncorrectAuthoritativeDnsDetection` | `0` | Detect incorrect authoritative DNS behavior. |
@@ -699,6 +700,23 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `AlertOnCustomTags` | `0` | Alert on flows matching configured custom tags. |
 
 Note: the current backend configuration key is spelled `IncorrectNtpStratrumDetection`.
+
+`NewInboundDetection` requires a source outside `LocalNetworks`, a destination
+inside `LocalNetworks`, and a destination port less than or equal to the source
+port. Like outbound detection, this is a port-based direction heuristic, not TCP
+handshake tracking: it can flag unsuccessful attempts and misclassify unusual
+port combinations. Equal ports retain the observed direction. Ignore-listed
+flows and configured broadcast, multicast, and link-local exclusions are filtered
+before detection.
+
+Inbound alerts belong to the local destination host and identify the remote
+client and local service port. Repeated flows with the same source, destination,
+protocol, and destination port update the same alert. The setting defaults to `0`
+(disabled); use `1` to record alerts, `2` to also notify on new alerts, or `3` to
+also notify on updates, subject to the local host's notification/exclusion settings.
+Restart the primary collector after deploying to add the default setting to
+existing configurations without overwriting existing values. Enable it through
+the configuration API or dashboard; no database schema migration is required.
 
 Approved DNS/NTP server settings are used by detections; collector startup does
 not automatically create allowlist rules for them. Existing rules are preserved

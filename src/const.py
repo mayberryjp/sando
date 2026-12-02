@@ -451,6 +451,7 @@ CONST_INSTALL_CONFIGS = [
     ("RouterFlowsDetection", 0),
     ("ForeignFlowsDetection", 0),
     ("NewOutboundDetection", 0),
+    ("NewInboundDetection", 0),
     ("GeolocationFlowsDetection", 0),
     ("BypassLocalDnsDetection", 0),
     ("IncorrectAuthoritativeDnsDetection", 0),

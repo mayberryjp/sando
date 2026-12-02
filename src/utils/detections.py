@@ -17,6 +17,7 @@ from src.detect.detect_incorrect_authoritative_dns import (
 )
 from src.detect.detect_incorrect_ntp_stratum import detect_incorrect_ntp_stratum
 from src.detect.detect_many_destinations import detect_many_destinations
+from src.detect.detect_new_inbound_connections import detect_new_inbound_connections
 from src.detect.detect_new_outbound_connections import detect_new_outbound_connections
 from src.detect.detect_offline_hosts import detect_offline_hosts
 from src.detect.detect_port_scanning import detect_port_scanning
@@ -75,6 +76,7 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
 
     stages = (
         ("NewOutboundDetection", detect_new_outbound_connections),
+        ("NewInboundDetection", detect_new_inbound_connections),
         ("RouterFlowsDetection", router_flows_detection),
         ("ForeignFlowsDetection", foreign_flows_detection),
         ("LocalFlowsDetection", local_flows_detection),
