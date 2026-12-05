@@ -3,7 +3,11 @@ import logging
 
 from bottle import Bottle, request, response
 
-from src.database.configuration import get_config_settings, update_config_setting
+from src.database.configuration import (
+    get_config_settings,
+    get_management_networks,
+    update_config_setting,
+)
 from src.utils.locallogging import log_error, log_info
 
 app = Bottle()
@@ -60,7 +64,20 @@ def setup_configurations_routes(app):
                 return {"error": "Key and value are required"}
 
             try:
-                update_config_setting(key, value)
+                if key == "ManagementNetworks":
+                    try:
+                        raw = json.dumps(value) if isinstance(value, list) else value
+                        networks = get_management_networks({"ManagementNetworks": raw})
+                    except ValueError as e:
+                        log_error(logger, f"[ERROR] Invalid ManagementNetworks: {e}")
+                        response.status = 400
+                        return {"error": str(e)}
+                    value = json.dumps([str(network) for network in networks])
+
+                if not update_config_setting(key, value):
+                    log_error(logger, f"[ERROR] Failed to update configuration: {key}")
+                    response.status = 500
+                    return {"error": "Failed to update configuration setting"}
 
                 response.content_type = "application/json"
                 log_info(logger, f"[INFO] Added new configuration: {key}")

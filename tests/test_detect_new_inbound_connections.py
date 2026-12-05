@@ -7,6 +7,73 @@ from src.utils.tags import tag_ignorelist
 
 
 class NewInboundConnectionDetectionTests(unittest.TestCase):
+    def test_management_networks_match_only_inbound_sources(self):
+        config = {
+            "LocalNetworks": '[{"cidr": "10.0.20.0/24"}]',
+            "ManagementNetworks": '["10.3.20.13/32", "10.4.20.0/24", "10.0.20.0/24"]',
+        }
+        for source, should_alert in (
+            ("10.3.20.13", False),
+            ("10.3.20.14", True),
+            ("10.4.20.1", False),
+            ("10.4.20.254", False),
+            ("10.4.21.1", True),
+        ):
+            row = [source, "10.0.20.13", 36940, 5555, 6]
+            with self.subTest(source=source), patch(
+                "src.detect.detect_new_inbound_connections.handle_alert"
+            ) as alert:
+                detect_new_inbound_connections([row], config)
+                self.assertEqual(alert.call_count, int(should_alert))
+
+    def test_management_networks_apply_to_ipv6_sources(self):
+        config = {
+            "LocalNetworks": '[{"cidr": "2001:db8:1::/64"}]',
+            "ManagementNetworks": '["2001:db8:2::13/128"]',
+        }
+        for source, should_alert in (
+            ("2001:db8:2::13", False),
+            ("2001:db8:2::14", True),
+        ):
+            with self.subTest(source=source), patch(
+                "src.detect.detect_new_inbound_connections.handle_alert"
+            ) as alert:
+                detect_new_inbound_connections(
+                    [[source, "2001:db8:1::13", 36940, 5555, 6]], config
+                )
+                self.assertEqual(alert.call_count, int(should_alert))
+
+    def test_pipeline_keeps_management_traffic_for_other_detections(self):
+        inbound = [
+            "10.3.20.13", "10.0.20.13", 36940, 5555, 6, 1, 60,
+            None, None, None, 1, "",
+        ]
+        outbound = [
+            "10.0.20.13", "10.3.20.13", 36940, 5555, 6, 1, 60,
+            None, None, None, 1, "",
+        ]
+        config = {
+            "LocalNetworks": '[{"cidr": "10.0.20.0/24"}]',
+            "ManagementNetworks": '["10.3.20.13/32", "10.0.20.13/32"]',
+            "NewInboundDetection": "1",
+            "NewOutboundDetection": "1",
+            "HighRiskPortDetection": "1",
+        }
+        with (
+            patch(
+                "src.detect.detect_new_inbound_connections.handle_alert"
+            ) as inbound_alert,
+            patch(
+                "src.detect.detect_new_outbound_connections.handle_alert"
+            ) as outbound_alert,
+            patch("src.utils.detections.detect_high_risk_ports") as high_risk,
+        ):
+            run_detectors([inbound, outbound], config)
+            inbound_alert.assert_not_called()
+            outbound_alert.assert_called_once()
+            self.assertIs(outbound_alert.call_args.args[4], outbound)
+            high_risk.assert_called_once_with([inbound, outbound], config)
+
     def test_local_destination_and_port_heuristic(self):
         config = {
             "LocalNetworks": '[{"cidr": "10.0.20.0/24"}]',

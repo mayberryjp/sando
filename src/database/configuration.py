@@ -1,9 +1,29 @@
+import ipaddress
 import json
 import logging
 import sqlite3
 
 from src.database.core import connect_to_db, disconnect_from_db
 from src.utils.locallogging import log_error, log_info
+
+
+def get_management_networks(config_dict):
+    """Parse ManagementNetworks into validated networks; missing means no exclusions."""
+    raw = config_dict.get("ManagementNetworks", "[]")
+    if not isinstance(raw, str):
+        raise ValueError("ManagementNetworks must be a JSON array of CIDR strings")
+    try:
+        cidrs = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError("ManagementNetworks must be a JSON array of CIDR strings") from exc
+    if not isinstance(cidrs, list) or any(
+        not isinstance(cidr, str) for cidr in cidrs
+    ):
+        raise ValueError("ManagementNetworks must be a JSON array of CIDR strings")
+    try:
+        return [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]
+    except ValueError as exc:
+        raise ValueError(f"Invalid ManagementNetworks entry: {exc}") from exc
 
 
 def get_routers(config_dict, ip_version=None):

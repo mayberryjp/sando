@@ -119,6 +119,35 @@ The backend is managed with supervisord and starts multiple processes. Most dete
 
 Do not expose these ports directly to the internet.
 
+### Management networks
+
+`ManagementNetworks` excludes traffic from configured source networks from
+`NewInboundDetection` only. Destination matches do not suppress alerts.
+Outbound and other detections, flow storage, tagging, and statistics are
+unchanged; this is not a global ignore-list rule.
+
+Read the setting with `GET /api/configurations` and update it with
+`POST /api/configurations`:
+
+```json
+{
+  "key": "ManagementNetworks",
+  "value": ["10.3.20.13/32", "10.4.20.0/24"]
+}
+```
+
+The API accepts either an array of CIDR strings or a JSON-encoded array string.
+It validates every entry and stores a JSON-encoded array string, consistent
+with other configuration values. IPv4 and IPv6 are supported; host bits are
+normalized (for example, `10.4.20.13/24` becomes `10.4.20.0/24`).
+Malformed values return HTTP `400` without changing the setting; database
+write failures return `500`.
+
+The default is `"[]"` (no exclusions). Set `value` to `[]` to clear it.
+Changes take effect on the next processor run without a restart.
+`LocalNetworks` still determines which destinations qualify as local inbound
+servers; adding a management network does not make it a local network.
+
 ### Alert history and pagination
 
 `GET /api/alerts/recent` returns all stored alerts by default, allowing the

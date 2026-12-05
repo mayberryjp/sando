@@ -469,6 +469,7 @@ CONST_INSTALL_CONFIGS = [
         "North Korea,Iran,Russia,Ukraine,Georgia,Armenia,Azerbaijan,Belarus,Syria,Venezuela,Cuba,Myanmar,Afghanistan",
     ),
     ("LocalNetworks", "[]"),
+    ("ManagementNetworks", "[]"),
     ("TelegramBotToken", ""),
     ("TelegramChatId", ""),
     ("DiscordWebhookUrl", ""),

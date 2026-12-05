@@ -18,6 +18,7 @@ CONST_DEFAULT_CONFIGS = [
         "China,North Korea,Iran,Russia,Ukraine,Georgia,Armenia,Azerbaijan,Belarus,Syria,Venezuela,Cuba,Myanmar,Afghanistan",
     ),
     ("LocalNetworks", ""),
+    ("ManagementNetworks", "[]"),
     ("ProcessingInterval", "60"),
     ("TelegramBotToken", ""),
     ("TelegramChatId", ""),
