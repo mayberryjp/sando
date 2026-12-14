@@ -1,0 +1,73 @@
+import unittest
+from unittest.mock import call, patch
+
+from src.processes import fetch
+
+
+class StopFetch(BaseException):
+    pass
+
+
+class DnsFetchTests(unittest.TestCase):
+    def run_fetch(self, configs):
+        with (
+            patch.object(fetch, "get_config_settings", side_effect=configs),
+            patch.object(fetch, "get_miren_dns_logs") as miren,
+            patch.object(fetch, "get_pihole_ftl_logs") as pihole,
+            patch.object(fetch, "get_adguard_dns_logs") as adguard,
+            patch.object(fetch, "log_info"),
+            patch.object(fetch, "log_error") as log_error,
+            patch.object(
+                fetch.time,
+                "sleep",
+                side_effect=[None] * (len(configs) - 1) + [StopFetch],
+            ) as sleep,
+        ):
+            with self.assertRaises(StopFetch):
+                fetch.dns_logs_thread()
+            log_error.assert_not_called()
+        return miren, pihole, adguard, sleep
+
+    def test_all_integrations_use_shared_interval(self):
+        config = {
+            "PiholeFetchInterval": 900,
+            "MirenFetchInterval": 7200,
+            "StoreMirenDnsQueryHistory": 1,
+            "StorePiHoleDnsQueryHistory": 1,
+            "StoreAdGuardDnsQueryHistory": 1,
+            "PiHoleDnsFetchRecordSize": 500,
+        }
+
+        miren, pihole, adguard, sleep = self.run_fetch([config])
+
+        miren.assert_called_once_with(900, config)
+        pihole.assert_called_once_with(500, config)
+        adguard.assert_called_once_with(500, config)
+        sleep.assert_called_once_with(900)
+
+    def test_default_interval_is_one_hour(self):
+        config = {"StoreMirenDnsQueryHistory": 1}
+
+        miren, _, _, sleep = self.run_fetch([config])
+
+        miren.assert_called_once_with(3600, config)
+        sleep.assert_called_once_with(3600)
+
+    def test_interval_refreshes_with_configuration(self):
+        configs = [
+            {"StoreMirenDnsQueryHistory": 1, "PiholeFetchInterval": 900},
+            {"StoreMirenDnsQueryHistory": 1, "PiholeFetchInterval": 1800},
+        ]
+
+        miren, _, _, sleep = self.run_fetch(configs)
+
+        self.assertEqual(
+            miren.call_args_list, [call(900, configs[0]), call(1800, configs[1])]
+        )
+        self.assertEqual(sleep.call_args_list, [call(900), call(1800)])
+
+    def test_disabled_miren_does_not_fetch(self):
+        miren, _, _, sleep = self.run_fetch([{"PiholeFetchInterval": 900}])
+
+        miren.assert_not_called()
+        sleep.assert_called_once_with(900)

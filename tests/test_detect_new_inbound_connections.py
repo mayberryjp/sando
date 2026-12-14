@@ -7,6 +7,18 @@ from src.utils.tags import tag_ignorelist
 
 
 class NewInboundConnectionDetectionTests(unittest.TestCase):
+    def setUp(self):
+        for target in (
+            "src.detect.detect_new_inbound_connections.log_info",
+            "src.detect.detect_new_outbound_connections.log_info",
+            "src.detect.detect_new_outbound_connections.log_error",
+            "src.utils.detections.log_info",
+            "src.utils.detections.log_error",
+        ):
+            patcher = patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_management_networks_match_only_inbound_sources(self):
         config = {
             "LocalNetworks": '[{"cidr": "10.0.20.0/24"}]',

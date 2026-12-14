@@ -564,6 +564,30 @@ Save the settings and confirm Sando starts receiving flows.
 
 ---
 
+## Running tests
+
+Run the automated regression suite from the repository root:
+
+```powershell
+python -m pytest tests
+```
+
+Tests use isolated databases, and collector transport tests use temporary
+loopback UDP listeners. Mock application log helpers where they are used:
+the real helpers read runtime configuration and may write files, insert
+actions, or send cloud reports.
+
+The Explore performance probe is a manual, opt-in tool outside test discovery.
+Supply every endpoint explicitly; any failed request makes it exit nonzero:
+
+```powershell
+python tools\benchmark_explore.py http://127.0.0.1:8044/api/explore
+```
+
+Generated test results and client exports are ignored, not automated test source.
+
+---
+
 ## Troubleshooting
 
 Useful checks:

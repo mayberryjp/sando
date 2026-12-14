@@ -163,8 +163,11 @@ class DHCPLogTests(unittest.TestCase):
             valid[:240] + bytes([53, 0, 255]),
         ):
             with self.subTest(data=data):
+                previous_total = get_dhcp_logs()["total"]
                 self.process_packet(data)
-                row = get_dhcp_logs()["logs"][0]
+                result = get_dhcp_logs()
+                self.assertEqual(result["total"], previous_total + 1)
+                row = result["logs"][0]
                 self.assertEqual(row["event"], "processing_error")
                 self.assertTrue(row["reason"])
                 self.assertEqual(row["peer"], "0.0.0.0:68")

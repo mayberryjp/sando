@@ -195,6 +195,12 @@ class IgnorelistPortTests(unittest.TestCase):
         for target in (
             "src.routers.ignorelist.log_info",
             "src.routers.ignorelist.log_error",
+            "src.database.ignorelist.log_info",
+            "src.database.ignorelist.log_error",
+            "src.database.allflows.log_info",
+            "src.database.allflows.log_error",
+            "src.database.alerts.log_info",
+            "src.database.alerts.log_error",
         ):
             logger_patch = patch(target)
             logger_patch.start()
@@ -833,7 +839,9 @@ class StaleIgnorelistTests(unittest.TestCase):
     def setUp(self):
         for target in (
             "src.database.ignorelist.log_error",
+            "src.database.ignorelist.log_info",
             "src.routers.ignorelist.log_error",
+            "src.routers.ignorelist.log_info",
         ):
             logger_patch = patch(target)
             logger_patch.start()
@@ -1057,14 +1065,28 @@ class StaleIgnorelistTests(unittest.TestCase):
             entries = sqlite3.connect(":memory:")
             cleanup.callback(entries.close)
             entries.executescript(CONST_CREATE_IGNORELIST_SQL)
-            # Freeze SQLite's clock so the exact boundary cannot race the assertion.
-            entries.create_function("datetime", -1, lambda *args: "2026-11-01 10:00:00")
+            clock = sqlite3.connect(":memory:")
+            cleanup.callback(clock.close)
+            now = clock.execute(
+                "SELECT datetime('2026-12-01 10:00:00', 'utc')"
+            ).fetchone()[0]
+
+            def frozen_datetime(*args):
+                args = args or ("now",)
+                values = [now if value == "now" else value for value in args]
+                return clock.execute(
+                    f"SELECT datetime({','.join('?' for _ in values)})", values
+                ).fetchone()[0]
+
+            # Freeze only 'now', keeping SQLite's timezone and age modifiers active.
+            entries.create_function("datetime", -1, frozen_datetime)
             entries.executemany(
                 "INSERT INTO ignorelist (ignorelist_id, last_seen) VALUES (?, ?)",
                 [
                     ("old", "2026-11-01 09:59:59"),
                     ("boundary", "2026-11-01 10:00:00"),
                     ("recent", "2026-11-01 10:00:01"),
+                    ("within_30_days", "2026-11-21 10:00:00"),
                     ("unknown", None),
                     ("invalid", "invalid"),
                 ],
@@ -1080,7 +1102,7 @@ class StaleIgnorelistTests(unittest.TestCase):
             }
             self.assertEqual(
                 remaining,
-                {"boundary", "recent", "invalid"},
+                {"boundary", "recent", "within_30_days", "invalid"},
             )
 
     def test_bulk_delete_purges_unseen_entries_without_waiting_30_days(self):

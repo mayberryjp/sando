@@ -59,8 +59,10 @@ from src.processes import ipfix as ipfix_process
 from src.processes.watchdog import required_processes
 from src.routers.explore import setup_explore_routes
 from src.routers.senderstats import setup_senderstats_routes
+from src.utils import flow_collector
 from src.utils.detections import process_data
 from src.utils.flow_collector import (
+    collect_flow_packets,
     drain_flow_packets,
     process_flow_batch,
     process_flow_packets,
@@ -74,9 +76,9 @@ from src.utils.tags import apply_tags
 def run_test_collector(
     mapping, port, source, stop_event, ready, listen_address="127.0.0.1"
 ):
-    def log_ready(logger, message):
-        if "collector listening" in message:
-            ready.put(source)
+    def report_bound_port(listener, *args):
+        ready.put((source, listener.getsockname()[1]))
+        collect_flow_packets(listener, *args)
 
     parser = (
         IPFIXDecoder().parse_packet if source == "ipfix" else parse_netflow_v5_packet
@@ -86,7 +88,9 @@ def run_test_collector(
     ), patch("src.utils.locallogging.SITE", "TEST"), patch(
         "src.utils.locallogging.insert_action_detached"
     ), patch(
-        "src.utils.flow_collector.log_info", side_effect=log_ready
+        "src.utils.flow_collector.log_info"
+    ), patch(
+        "src.utils.flow_collector.collect_flow_packets", side_effect=report_bound_port
     ):
         run_flow_collector(
             listen_address, port, parser, source, source, stop_event=stop_event
@@ -1231,33 +1235,56 @@ class FlowCollectorTests(unittest.TestCase):
         self.assertEqual(get_asn_for_ip("192.0.2.1")["asn"], "64500")
         self.assertEqual(get_asn_for_ip("2001:db8::1")["isp_name"], "Example ISP")
 
+    def test_readiness_reports_ports_owned_by_collectors(self):
+        ready = Queue()
+        owned = {}
+
+        def run(address, requested_port, parser, name, source, **kwargs):
+            self.assertEqual(requested_port, 0)
+            # The allocator immediately reuses a port once its owner closes it.
+            port = next(port for port in (49152, 49153) if port not in owned)
+            listener = Mock()
+            listener.getsockname.return_value = (address, port)
+            listener.close.side_effect = lambda: owned.pop(port)
+            owned[port] = listener
+            flow_collector.collect_flow_packets(
+                listener, Queue(), kwargs["stop_event"], name, Mock()
+            )
+
+        with patch(f"{__name__}.run_flow_collector", side_effect=run), patch(
+            f"{__name__}.collect_flow_packets"
+        ) as receive:
+            for source in ("netflow", "ipfix"):
+                run_test_collector(self.mapping, 0, source, Mock(), ready)
+
+        ports = dict([ready.get_nowait(), ready.get_nowait()])
+        self.assertEqual(ports, {"netflow": 49152, "ipfix": 49153})
+        self.assertEqual(set(ports.values()), set(owned))
+        self.assertEqual(receive.call_count, 2)
+
     def test_live_udp_collectors_coexist_in_separate_processes(self):
-        ports = []
-        for _ in range(2):
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener:
-                listener.bind(("127.0.0.1", 0))
-                ports.append(listener.getsockname()[1])
         ctx = multiprocessing.get_context("spawn")
         stop_event = ctx.Event()
         ready = ctx.Queue()
         processes = [
             ctx.Process(
                 target=run_test_collector,
-                args=(self.mapping, port, source, stop_event, ready),
+                args=(self.mapping, 0, source, stop_event, ready),
             )
-            for port, source in zip(ports, ("netflow", "ipfix"))
+            for source in ("netflow", "ipfix")
         ]
         try:
             for process in processes:
                 process.start()
-            self.assertEqual(
-                {ready.get(timeout=15), ready.get(timeout=15)}, {"netflow", "ipfix"}
-            )
+            ports = dict([ready.get(timeout=15), ready.get(timeout=15)])
+            self.assertEqual(set(ports), {"netflow", "ipfix"})
+            self.assertEqual(len(set(ports.values())), 2)
+            self.assertTrue(all(port > 0 for port in ports.values()))
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as exporter:
-                exporter.sendto(make_netflow_packet(), ("127.0.0.1", ports[0]))
+                exporter.sendto(make_netflow_packet(), ("127.0.0.1", ports["netflow"]))
                 exporter.sendto(
                     make_netcontrol_message([make_netcontrol_record()]),
-                    ("127.0.0.1", ports[1]),
+                    ("127.0.0.1", ports["ipfix"]),
                 )
                 largest_packet = make_netcontrol_message(
                     ipv6=[make_netcontrol_record("2001:db8::10", "2001:db8::20")] * 30,
@@ -1265,7 +1292,7 @@ class FlowCollectorTests(unittest.TestCase):
                 self.assertEqual(len(largest_packet), 2416)
                 exporter.sendto(
                     largest_packet,
-                    ("127.0.0.1", ports[1]),
+                    ("127.0.0.1", ports["ipfix"]),
                 )
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
@@ -1306,18 +1333,19 @@ class FlowCollectorTests(unittest.TestCase):
         try:
             with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as listener:
                 listener.bind(("::1", 0))
-                port = listener.getsockname()[1]
         except OSError as exc:
             self.skipTest(f"IPv6 loopback is unavailable: {exc}")
         ctx = multiprocessing.get_context("spawn")
         stop_event, ready = ctx.Event(), ctx.Queue()
         process = ctx.Process(
             target=run_test_collector,
-            args=(self.mapping, port, "ipfix", stop_event, ready, "::1"),
+            args=(self.mapping, 0, "ipfix", stop_event, ready, "::1"),
         )
         try:
             process.start()
-            self.assertEqual(ready.get(timeout=15), "ipfix")
+            source, port = ready.get(timeout=15)
+            self.assertEqual(source, "ipfix")
+            self.assertGreater(port, 0)
             with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as exporter:
                 exporter.sendto(
                     make_netcontrol_message(

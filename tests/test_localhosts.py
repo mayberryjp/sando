@@ -11,7 +11,21 @@ from src.database import common, localhosts
 from src.routers.localhosts import setup_localhosts_routes
 
 
-class LocalhostsDatabaseTests(unittest.TestCase):
+class LocalhostsTestCase(unittest.TestCase):
+    def setUp(self):
+        for module in (
+            "src.database.localhosts",
+            "src.database.common",
+            "src.routers.localhosts",
+            "src.routers.integrations",
+        ):
+            for name in ("log_info", "log_warn", "log_error"):
+                patcher = patch(f"{module}.{name}")
+                patcher.start()
+                self.addCleanup(patcher.stop)
+
+
+class LocalhostsDatabaseTests(LocalhostsTestCase):
     def test_homepage_includes_maximum_current_host_threat_score(self):
         import json
 
@@ -166,7 +180,7 @@ class LocalhostsDatabaseTests(unittest.TestCase):
         conn.close()
 
 
-class LocalhostDomainNameTests(unittest.TestCase):
+class LocalhostDomainNameTests(LocalhostsTestCase):
     def test_update_localhost_domain_name_by_ip(self):
         conn = sqlite3.connect(":memory:")
         conn.execute(
@@ -249,8 +263,9 @@ class LocalhostDomainNameTests(unittest.TestCase):
         conn.close()
 
 
-class DockerHostTests(unittest.TestCase):
+class DockerHostTests(LocalhostsTestCase):
     def setUp(self):
+        super().setUp()
         self.conn = sqlite3.connect(":memory:")
         self.addCleanup(self.conn.close)
         self.conn.executescript(CONST_CREATE_LOCALHOSTS_SQL)
@@ -280,14 +295,6 @@ class DockerHostTests(unittest.TestCase):
                 patcher = patch(f"{target}.{name}", **kwargs)
                 patcher.start()
                 self.addCleanup(patcher.stop)
-        for target in (
-            "src.database.localhosts.log_error",
-            "src.database.common.log_error",
-            "src.routers.localhosts.log_error",
-        ):
-            patcher = patch(target)
-            patcher.start()
-            self.addCleanup(patcher.stop)
         self.app = Bottle()
         setup_localhosts_routes(self.app)
 
@@ -603,11 +610,17 @@ class DockerHostTests(unittest.TestCase):
         )
         self.conn.commit()
         self.assertTrue(common.update_database_schema("22", "23"))
+        columns = self.conn.execute("PRAGMA table_info(localhosts)").fetchall()
+        self.assertEqual(
+            [column[1] for column in columns], ["ip_address", "icon", "docker_host"]
+        )
+        rows = self.conn.execute("SELECT * FROM localhosts").fetchall()
+        self.assertEqual(rows, [("192.0.2.10", "LINUX_SERVER", None)])
         self.assertTrue(common.migrate_configurations_schema22_to_schema23())
         self.assertEqual(
-            self.conn.execute("SELECT * FROM localhosts").fetchall(),
-            [("192.0.2.10", "LINUX_SERVER", None)],
+            self.conn.execute("PRAGMA table_info(localhosts)").fetchall(), columns
         )
+        self.assertEqual(self.conn.execute("SELECT * FROM localhosts").fetchall(), rows)
 
 
 if __name__ == "__main__":

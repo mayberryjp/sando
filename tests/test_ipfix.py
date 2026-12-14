@@ -315,12 +315,27 @@ class IPFIXDecoderTests(unittest.TestCase):
 
     def test_both_address_families_honor_ip_version(self):
         fields = [(8, 4), (12, 4)] + IPV6_FIELDS + [(60, 1)]
-        payload = b"\0" * 8 + make_record("2001:db8::1", "::1") + b"\x06"
-        record = self.decode(make_template(fields), make_set(256, payload))[0]
-        self.assertEqual(record["src_ip"], "2001:db8::1")
-        payload = b"\0" * 8 + make_record("2001:db8::1", "::1") + b"\x05"
+        ipv4 = ("192.0.2.10", "198.51.100.20")
+        ipv6 = ("2001:db8::1", "2001:db8::2")
+        for version, v4_addresses, v6_addresses in (
+            (4, ipv4, ("::", "::")),
+            (6, ("0.0.0.0", "0.0.0.0"), ipv6),
+            (4, ipv4, ipv6),
+            (6, ipv4, ipv6),
+        ):
+            with self.subTest(version=version, ipv4=v4_addresses, ipv6=v6_addresses):
+                payload = (
+                    b"".join(ipaddress.ip_address(ip).packed for ip in v4_addresses)
+                    + make_record(*v6_addresses)
+                    + bytes([version])
+                )
+                record = self.decode(make_template(fields), make_set(256, payload))[0]
+                self.assertEqual(
+                    (record["src_ip"], record["dst_ip"]),
+                    v4_addresses if version == 4 else v6_addresses,
+                )
         with self.assertRaises(ValueError):
-            self.decode(make_set(256, payload))
+            self.decode(make_set(256, payload[:-1] + b"\x05"))
 
     def test_malformed_messages_and_sets_raise(self):
         valid = make_message(make_template(IPV4_FIELDS))

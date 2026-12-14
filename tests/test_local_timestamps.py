@@ -6,8 +6,11 @@ from unittest.mock import patch
 
 from bottle import Bottle
 
-from src.const import (CONST_CREATE_ACTIONS_SQL, CONST_CREATE_CONFIG_SQL,
-                       CONST_CREATE_CUSTOMTAGS_SQL)
+from src.const import (
+    CONST_CREATE_ACTIONS_SQL,
+    CONST_CREATE_CONFIG_SQL,
+    CONST_CREATE_CUSTOMTAGS_SQL,
+)
 from src.database.actions import insert_action
 from src.routers.actions import setup_actions_routes
 
@@ -20,9 +23,11 @@ class LocalTimestampTests(unittest.TestCase):
         self.conn = sqlite3.connect(":memory:")
         self.addCleanup(self.conn.close)
         self.conn.create_function(
-            "datetime", -1,
-            lambda *args: self.LOCAL_TIME
-            if args == ("now", "localtime") else self.UTC_TIME,
+            "datetime",
+            -1,
+            lambda *args: (
+                self.LOCAL_TIME if args == ("now", "localtime") else self.UTC_TIME
+            ),
         )
         self.conn.create_function("current_timestamp", 0, lambda: self.UTC_TIME)
         for schema in (
@@ -35,8 +40,11 @@ class LocalTimestampTests(unittest.TestCase):
             ("src.database.actions.connect_to_db", {"return_value": self.conn}),
             ("src.database.actions.disconnect_from_db", {}),
             ("src.database.actions.log_info", {}),
+            ("src.database.actions.log_error", {}),
             ("src.database.core.log_info", {}),
+            ("src.database.core.log_error", {}),
             ("src.database.core.insert_dbperformance", {}),
+            ("src.routers.actions.log_error", {}),
         ):
             patcher = patch(target, **kwargs)
             patcher.start()
@@ -73,16 +81,21 @@ class LocalTimestampTests(unittest.TestCase):
         app = Bottle()
         setup_actions_routes(app)
         statuses = []
-        body = b"".join(app({
-            "REQUEST_METHOD": "GET",
-            "PATH_INFO": "/api/actions",
-            "SERVER_NAME": "localhost",
-            "SERVER_PORT": "80",
-            "SERVER_PROTOCOL": "HTTP/1.1",
-            "wsgi.url_scheme": "http",
-            "wsgi.input": BytesIO(),
-            "wsgi.errors": BytesIO(),
-        }, lambda status, headers, exc_info=None: statuses.append(status)))
+        body = b"".join(
+            app(
+                {
+                    "REQUEST_METHOD": "GET",
+                    "PATH_INFO": "/api/actions",
+                    "SERVER_NAME": "localhost",
+                    "SERVER_PORT": "80",
+                    "SERVER_PROTOCOL": "HTTP/1.1",
+                    "wsgi.url_scheme": "http",
+                    "wsgi.input": BytesIO(),
+                    "wsgi.errors": BytesIO(),
+                },
+                lambda status, headers, exc_info=None: statuses.append(status),
+            )
+        )
         self.assertTrue(statuses[0].startswith("200"))
         actions = {row["action_text"]: row for row in json.loads(body)}
         self.assertEqual(actions["Existing action"]["insert_date"], self.UTC_TIME)

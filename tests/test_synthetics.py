@@ -10,6 +10,7 @@ import unittest
 import uuid
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from io import BytesIO, StringIO
 from pathlib import Path
 from queue import Queue
 from unittest.mock import Mock, patch
@@ -32,6 +33,7 @@ from src.processes.watchdog import required_processes
 from src.routers.synthetics import setup_synthetics_routes
 from src.utils.detections import process_data, run_detectors
 from src.utils.flow_collector import (
+    collect_flow_packets,
     process_flow_batch,
     process_flow_packets,
     run_flow_collector,
@@ -417,36 +419,30 @@ class SyntheticTests(unittest.TestCase):
         stop = threading.Event()
         threads = []
         errors = []
-        ready_events = {}
+        ready = Queue()
 
-        def log_ready(logger, message):
-            for collector, event in ready_events.items():
-                if f"{collector} collector listening" in message:
-                    event.set()
+        def report_bound_port(listener, *args):
+            ready.put(listener.getsockname()[1])
+            collect_flow_packets(listener, *args)
 
-        logging_patch = patch(
-            "src.utils.flow_collector.log_info", side_effect=log_ready
+        receiver_patch = patch(
+            "src.utils.flow_collector.collect_flow_packets",
+            side_effect=report_bound_port,
         )
-        logging_patch.start()
+        receiver_patch.start()
         try:
             for collector in ("netflow", "ipfix"):
-                # Reserve a local test port without changing production listeners.
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reserve:
-                    reserve.bind(("127.0.0.1", 0))
-                    port = reserve.getsockname()[1]
-                ready = threading.Event()
-                ready_events[collector] = ready
                 parser = (
                     IPFIXDecoder().parse_packet
                     if collector == "ipfix"
                     else parse_netflow_v5_packet
                 )
 
-                def run(port=port, collector=collector, parser=parser):
+                def run(collector=collector, parser=parser):
                     try:
                         run_flow_collector(
                             "127.0.0.1",
-                            port,
+                            0,
                             parser,
                             collector,
                             collector,
@@ -458,7 +454,8 @@ class SyntheticTests(unittest.TestCase):
                 thread = threading.Thread(target=run)
                 thread.start()
                 threads.append(thread)
-                self.assertTrue(ready.wait(3))
+                port = ready.get(timeout=3)
+                self.assertGreater(port, 0)
                 env = "COLLECTOR" if collector == "netflow" else "IPFIX"
                 with patch.dict(
                     os.environ,
@@ -498,7 +495,7 @@ class SyntheticTests(unittest.TestCase):
             for thread in threads:
                 thread.join(4)
                 self.assertFalse(thread.is_alive())
-            logging_patch.stop()
+            receiver_patch.stop()
         self.assertEqual(errors, [])
 
     def test_exact_endpoint_and_collector_exclusion_does_not_collide_with_real_flow(
@@ -837,15 +834,36 @@ class SyntheticTests(unittest.TestCase):
     def test_api_exposes_hourly_buckets_and_failure_not_success(self):
         app = Bottle()
         setup_synthetics_routes(app)
-        handler = next(
-            route.callback for route in app.routes if route.rule == "/api/synthetics"
-        )
-        self.assertEqual(len(handler()["stats"]), 200)
+
+        def request_stats():
+            statuses = []
+            body = b"".join(
+                app(
+                    {
+                        "REQUEST_METHOD": "GET",
+                        "PATH_INFO": "/api/synthetics",
+                        "SERVER_NAME": "localhost",
+                        "SERVER_PORT": "80",
+                        "SERVER_PROTOCOL": "HTTP/1.1",
+                        "wsgi.url_scheme": "http",
+                        "wsgi.input": BytesIO(),
+                        "wsgi.errors": StringIO(),
+                    },
+                    lambda status, headers, exc_info=None: statuses.append(status),
+                )
+            )
+            return int(statuses[0].split()[0]), json.loads(body)
+
+        status, payload = request_stats()
+        self.assertEqual(status, 200)
+        self.assertEqual(len(payload["stats"]), 200)
         with patch(
             "src.routers.synthetics.get_synthetic_stats",
             side_effect=sqlite3.OperationalError("failed"),
         ):
-            self.assertIn("error", handler())
+            status, payload = request_stats()
+        self.assertEqual(status, 503)
+        self.assertIn("error", payload)
 
 
 if __name__ == "__main__":

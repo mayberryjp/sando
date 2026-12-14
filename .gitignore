@@ -10,21 +10,12 @@ __pycache__/
 .vscode/
 .ruff_cache
 .ruff_cache/
-tests/
-!tests/
-!tests/*.py
 .sme
 # Agent/generated workspace files
 .sme/
 
-# Tests not tracked in this repo, except selected regression coverage
-tests/*
-!tests/test_ignorelist.py
-!tests/test_detect_new_inbound_connections.py
-!tests/test_alerts_pagination.py
-!tests/test_localhosts.py
-!tests/test_ipfix.py
-!tests/test_flow_collectors.py
-!tests/test_synthetics.py
-!tests/test_dhcplogs.py
+# Generated test output; automated regression tests are tracked.
+.pytest_cache/
+tests/client_definitions/
+tests/test_results/
 test/
