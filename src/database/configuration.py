@@ -15,10 +15,10 @@ def get_management_networks(config_dict):
     try:
         cidrs = json.loads(raw)
     except ValueError as exc:
-        raise ValueError("ManagementNetworks must be a JSON array of CIDR strings") from exc
-    if not isinstance(cidrs, list) or any(
-        not isinstance(cidr, str) for cidr in cidrs
-    ):
+        raise ValueError(
+            "ManagementNetworks must be a JSON array of CIDR strings"
+        ) from exc
+    if not isinstance(cidrs, list) or any(not isinstance(cidr, str) for cidr in cidrs):
         raise ValueError("ManagementNetworks must be a JSON array of CIDR strings")
     try:
         return [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]

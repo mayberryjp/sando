@@ -32,9 +32,11 @@ def detect_new_outbound_connections(rows, config_dict):
             if is_ip_in_range(src_ip, LOCAL_NETWORKS):
                 is_src_local = True
 
-            # If source is local and destination port is lower or equal,
-            # this might be a new outbound connection
-            if is_src_local and dst_port <= src_port:
+            if (
+                is_src_local
+                and not is_ip_in_range(dst_ip, LOCAL_NETWORKS)
+                and dst_port <= src_port
+            ):
                 # Create a unique identifier for this connection
                 alert_id = (
                     f"{src_ip}_{dst_ip}_{protocol}_{dst_port}_NewOutboundDetection"

@@ -734,7 +734,7 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `LocalFlowsDetection` | `0` | Detect local network flows. |
 | `RouterFlowsDetection` | `0` | Detect flows involving configured router IPs. |
 | `ForeignFlowsDetection` | `0` | Detect non-local or foreign flows. |
-| `NewOutboundDetection` | `0` | Detect new outbound connections. |
+| `NewOutboundDetection` | `0` | Detect local clients connecting to non-local servers. |
 | `NewInboundDetection` | `0` | Detect non-local clients connecting to local servers. |
 | `GeolocationFlowsDetection` | `0` | Detect flows involving banned countries. |
 | `BypassLocalDnsDetection` | `0` | Detect clients bypassing approved local DNS servers. |
@@ -753,6 +753,10 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `AlertOnCustomTags` | `0` | Alert on flows matching configured custom tags. |
 
 Note: the current backend configuration key is spelled `IncorrectNtpStratrumDetection`.
+
+`NewOutboundDetection` requires a source inside `LocalNetworks` and a destination
+outside all configured local networks. Traffic between local hosts is excluded,
+even when the hosts are in different local subnets.
 
 `NewInboundDetection` requires a source outside `LocalNetworks`, a destination
 inside `LocalNetworks`, and a destination port less than or equal to the source

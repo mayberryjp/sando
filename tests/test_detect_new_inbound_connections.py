@@ -57,12 +57,32 @@ class NewInboundConnectionDetectionTests(unittest.TestCase):
 
     def test_pipeline_keeps_management_traffic_for_other_detections(self):
         inbound = [
-            "10.3.20.13", "10.0.20.13", 36940, 5555, 6, 1, 60,
-            None, None, None, 1, "",
+            "10.3.20.13",
+            "10.0.20.13",
+            36940,
+            5555,
+            6,
+            1,
+            60,
+            None,
+            None,
+            None,
+            1,
+            "",
         ]
         outbound = [
-            "10.0.20.13", "10.3.20.13", 36940, 5555, 6, 1, 60,
-            None, None, None, 1, "",
+            "10.0.20.13",
+            "10.3.20.13",
+            36940,
+            5555,
+            6,
+            1,
+            60,
+            None,
+            None,
+            None,
+            1,
+            "",
         ]
         config = {
             "LocalNetworks": '[{"cidr": "10.0.20.0/24"}]',
