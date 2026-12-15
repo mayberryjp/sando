@@ -10,6 +10,8 @@ def local_flows_detection(rows, config_dict):
     """
     Detect and handle flows where both src_ip and dst_ip are in LOCAL_NETWORKS,
     excluding any flows involving ROUTER_IPADDRESS.
+    TCP/UDP alerts use the higher-port endpoint as the presumed client and
+    group repeated connections by client, server, protocol, and server port.
     """
     logger = logging.getLogger(__name__)
     ROUTER_LIST = get_routers(config_dict)
@@ -51,6 +53,21 @@ def local_flows_detection(rows, config_dict):
             is_dst_local = True
 
         if is_src_local and is_dst_local:
+            alert_flow = row
+            if protocol in (6, 17):
+                if src_port < dst_port:
+                    src_ip, dst_ip = dst_ip, src_ip
+                    src_port, dst_port = dst_port, src_port
+                    # Preserve exporter direction for storage and later detectors.
+                    alert_flow = [src_ip, dst_ip, src_port, dst_port, *row[4:]]
+                alert_id = (
+                    f"{src_ip}_{dst_ip}_{protocol}_{dst_port}_LocalFlowsDetection"
+                )
+            else:
+                alert_id = (
+                    f"{src_ip}_{dst_ip}_{protocol}_{src_port}_{dst_port}_LocalFlowsDetection"
+                )
+
             log_info(
                 logger, f"[INFO] Flow involves two local hosts: {src_ip} and {dst_ip}"
             )
@@ -61,11 +78,11 @@ def local_flows_detection(rows, config_dict):
                 "LocalFlowsDetection",
                 message,
                 src_ip,
-                row,
+                alert_flow,
                 "Flow involves two local hosts",
                 dst_ip,
                 dst_port,
-                f"{src_ip}_{dst_ip}_{protocol}_{src_port}_{dst_port}_LocalFlowsDetection",
+                alert_id,
             )
 
     log_info(

@@ -731,7 +731,7 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | Key | Default | Description |
 | --- | --- | --- |
 | `NewHostsDetection` | `1` | Detect new hosts on the network. |
-| `LocalFlowsDetection` | `0` | Detect local network flows. |
+| `LocalFlowsDetection` | `0` | Detect local traffic, grouping TCP/UDP alerts by client, server, protocol, and service port. |
 | `RouterFlowsDetection` | `0` | Detect flows involving configured router IPs. |
 | `ForeignFlowsDetection` | `0` | Detect non-local or foreign flows. |
 | `NewOutboundDetection` | `0` | Detect local clients connecting to non-local servers. |
@@ -753,6 +753,19 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `AlertOnCustomTags` | `0` | Alert on flows matching configured custom tags. |
 
 Note: the current backend configuration key is spelled `IncorrectNtpStratrumDetection`.
+
+`LocalFlowsDetection` requires both endpoints inside `LocalNetworks` and excludes
+configured router endpoints. For TCP/UDP alerts, the higher-port endpoint is the
+presumed client/source and the lower-port endpoint is the server/destination.
+Reply-direction alert flows are swapped accordingly, and temporary client ports
+are omitted from the alert ID so replies and reconnects update one service alert.
+This is a heuristic, not connection tracking. Equal ports retain the reported
+direction; other protocols retain their existing direction and alert identity.
+Stored network flows and other detectors are unchanged.
+
+Existing local-flow alerts are not deleted or merged, so a service may create
+one new grouped alert after deployment. Level `2` notifies on its first insertion;
+level `3` continues to notify on subsequent updates.
 
 `NewOutboundDetection` requires a source inside `LocalNetworks` and a destination
 outside all configured local networks. Traffic between local hosts is excluded,

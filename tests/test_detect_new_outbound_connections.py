@@ -77,7 +77,9 @@ class NewOutboundConnectionDetectionTests(unittest.TestCase):
                 "src.detect.detect_new_outbound_connections.handle_alert"
             ) as outbound_alert, patch(
                 "src.detect.local_flows_detection.handle_alert"
-            ) as local_alert, patch("src.detect.local_flows_detection.log_info"):
+            ) as local_alert, patch(
+                "src.detect.local_flows_detection.log_info"
+            ):
                 run_detectors([row], config)
 
                 if outbound:
