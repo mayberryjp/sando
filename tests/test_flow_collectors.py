@@ -1065,6 +1065,20 @@ class FlowCollectorTests(unittest.TestCase):
         self.assertTrue(statuses[0].startswith("200"))
         self.assertIn("2001:db8::10", body.decode())
 
+    def test_ipv4_broadcast_tags_preserve_point_to_point_and_host_routes(self):
+        for collector in ("netflow", "ipfix"):
+            for cidr, source, destination, broadcast in (
+                ("192.0.2.0/24", "192.0.2.10", "192.0.2.255", True),
+                ("192.0.2.0/31", "192.0.2.0", "192.0.2.1", False),
+                ("192.0.2.10/32", "192.0.2.10", "198.51.100.10", False),
+            ):
+                with self.subTest(collector=collector, cidr=cidr):
+                    self.config["LocalNetworks"] = json.dumps([{"cidr": cidr}])
+                    self.ingest(collector, source, destination)
+                    rows = get_new_flows(clear=True)
+                    self.assertEqual(len(rows), 1)
+                    self.assertEqual("Broadcast;" in rows[0][11], broadcast)
+
     def test_ipv6_multicast_linklocal_and_custom_tags(self):
         record = IPFIXDecoder().parse_packet(
             make_message(

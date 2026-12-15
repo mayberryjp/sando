@@ -1,7 +1,7 @@
 import logging
 import time
 
-from src.database.configuration import get_config_settings
+from src.database.configuration import get_config_settings, get_local_network_cidrs
 from src.database.localhosts import get_localhosts, update_localhosts
 from src.integrations.dns import (
     dns_lookup,
@@ -13,6 +13,7 @@ from src.integrations.piholedhcp import (
 )
 from src.integrations.threatscore import calculate_update_threat_scores
 from src.utils.locallogging import log_error, log_info
+from src.utils.network import get_broadcast_addresses
 
 
 def do_discovery():
@@ -28,7 +29,8 @@ def do_discovery():
         log_info(logger, "[INFO] Discovery process is not enabled so stopping here.")
         return
 
-    existing_localhosts = get_localhosts()
+    broadcast_addresses = get_broadcast_addresses(get_local_network_cidrs(config_dict))
+    existing_localhosts = get_localhosts() - broadcast_addresses
 
     log_info(logger, "[INFO] Threat score calculation started")
     calculate_update_threat_scores()

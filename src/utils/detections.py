@@ -67,12 +67,16 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
 
     filtered_rows = [row for row in rows if "IgnoreList" not in str(row[11])]
     for key, tag in (
-        ("RemoveBroadcastFlows", "Broadcast"),
         ("RemoveMulticastFlows", "Multicast"),
         ("RemoveLinkLocalFlows", "LinkLocal"),
     ):
         if enabled(key):
             filtered_rows = [row for row in filtered_rows if tag not in str(row[11])]
+
+    # DHCP replies must survive broadcast suppression, but not the other exclusions.
+    dhcp_rows = filtered_rows
+    if enabled("RemoveBroadcastFlows"):
+        filtered_rows = [row for row in filtered_rows if "Broadcast" not in str(row[11])]
 
     stages = (
         ("NewOutboundDetection", detect_new_outbound_connections),
@@ -107,6 +111,8 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
             result = detector(filtered_rows, config_dict, geolocation_data)
         elif key == "ReputationListDetection":
             result = detector(filtered_rows, config_dict, reputation_data)
+        elif key == "RogueDhcpDetection":
+            result = detector(dhcp_rows, config_dict)
         else:
             result = detector(filtered_rows, config_dict)
         if synthetic and result is False:

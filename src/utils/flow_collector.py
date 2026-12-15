@@ -22,7 +22,7 @@ from src.database.newflows import update_new_flows
 from src.database.senderstats import get_sender_stats_hour, update_sender_stats
 from src.database.synthetics import identify_probes
 from src.utils.locallogging import log_error, log_info, log_warn
-from src.utils.network import calculate_broadcast
+from src.utils.network import get_broadcast_addresses
 from src.utils.tags import apply_tags
 
 
@@ -48,13 +48,9 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
     local_networks = [
         ipaddress.ip_network(cidr) for cidr in get_local_network_cidrs(config_dict)
     ]
-    broadcast_addresses = {
-        calculate_broadcast(str(network))
-        for network in local_networks
-        if network.version == 4
-    }
+    broadcast_addresses = get_broadcast_addresses(local_networks)
     if any(network.version == 4 for network in local_networks):
-        broadcast_addresses.update(("255.255.255.255", "0.0.0.0"))
+        broadcast_addresses.add("0.0.0.0")
 
     records = []
     ignorelist_activity = {}

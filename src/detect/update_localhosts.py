@@ -6,7 +6,7 @@ from src.database.configuration import get_local_network_cidrs
 from src.database.localhosts import get_localhosts, insert_localhost_basic
 from src.notifications.core import handle_alert
 from src.utils.locallogging import log_error, log_info
-from src.utils.network import is_ip_in_range
+from src.utils.network import get_broadcast_addresses, is_ip_in_range
 from src.utils.synthetic_context import is_synthetic
 
 
@@ -14,6 +14,7 @@ def update_local_hosts(rows, config_dict):
     """
     Check for new IPs in the provided rows and add them to localhosts.db if necessary.
     Uses an in-memory list to avoid repeated database queries.
+    Skip broadcast endpoints without discarding the real peer on the same flow.
     """
     logger = logging.getLogger(__name__)
     log_info(logger, "[INFO] Starting to update local hosts")
@@ -22,6 +23,7 @@ def update_local_hosts(rows, config_dict):
 
     try:
 
+        broadcast_addresses = get_broadcast_addresses(LOCAL_NETWORKS)
         existing_localhosts = get_localhosts()
         log_info(
             logger,
@@ -34,6 +36,9 @@ def update_local_hosts(rows, config_dict):
                 1,
             ):  # Assuming the IP addresses are in the first two columns
                 ip_address = row[range_index]
+
+                if ip_address in broadcast_addresses:
+                    continue
 
                 # Check if the IP is within any of the allowed network ranges
                 is_local = is_ip_in_range(ip_address, LOCAL_NETWORKS)

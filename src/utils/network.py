@@ -105,6 +105,16 @@ def get_usable_ips(networks):
     return results
 
 
+def get_broadcast_addresses(network_cidrs):
+    """Return IPv4 broadcasts without treating /31 or /32 hosts as broadcasts."""
+    addresses = {"255.255.255.255"}
+    for cidr in network_cidrs:
+        network = ipaddress.ip_network(cidr, strict=False)
+        if network.version == 4 and network.prefixlen < 31:
+            addresses.add(str(network.broadcast_address))
+    return addresses
+
+
 def calculate_broadcast(network_cidr):
     """
     Calculate broadcast address from CIDR notation.

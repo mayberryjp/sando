@@ -754,6 +754,19 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 
 Note: the current backend configuration key is spelled `IncorrectNtpStratrumDetection`.
 
+`NewHostsDetection` checks each flow endpoint separately. IPv4 subnet-directed
+broadcasts and `255.255.255.255` are not registered as devices and do not generate
+new-host alerts or classification tasks. The real local peer on a broadcast flow
+is still eligible for discovery. Valid IPv4 `/31` and `/32` hosts and IPv6 hosts
+are preserved. Discovery enrichment also skips broadcast addresses already in
+the inventory; existing bogus records are not automatically deleted.
+
+`RogueDhcpDetection` still inspects UDP server replies from port `67` to port
+`68` when `RemoveBroadcastFlows` is enabled. Servers listed in
+`ApprovedDhcpServersList` or as a `LocalNetworks` router are approved.
+Ignore-listed flows and configured multicast/link-local exclusions still apply.
+Other flow detectors continue to honor broadcast suppression.
+
 `LocalFlowsDetection` requires both endpoints inside `LocalNetworks` and excludes
 configured router endpoints. For TCP/UDP alerts, the higher-port endpoint is the
 presumed client/source and the lower-port endpoint is the server/destination.
@@ -806,7 +819,7 @@ and can be removed manually through the allowlist UI or API.
 | `CollectorProcessingInterval` | `60` | Processing interval in seconds for both flow collectors. |
 | `ProcessingInterval` | `60` | General processing interval. |
 | `CleanNewFlows` | `1` | Clean transient new-flow records after processing. |
-| `RemoveBroadcastFlows` | `1` | Remove broadcast flows from processing. |
+| `RemoveBroadcastFlows` | `1` | Exclude broadcast flows from ordinary flow detections; rogue-DHCP replies are still inspected. |
 | `RemoveMulticastFlows` | `1` | Remove multicast flows from processing. |
 | `RemoveLinkLocalFlows` | `1` | Remove link-local flows from processing. |
 | `DnsResolverTimeout` | `3` | DNS resolver timeout. |
