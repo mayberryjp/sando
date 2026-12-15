@@ -7,7 +7,11 @@ import zipfile
 import requests  # Add this import
 
 from src.const import CONST_GEOLOCATION_DB, CONST_SITE, IS_CONTAINER
-from src.database.configuration import get_config_settings, get_local_network_cidrs
+from src.database.configuration import (
+    get_config_settings,
+    get_local_network_cidrs,
+    get_other_networks,
+)
 from src.database.geolocation import (
     get_all_geolocations,
     get_country_by_ip_int,
@@ -206,29 +210,14 @@ def create_geolocation_db():
         log_info(logger, "[INFO] Adding LOCAL_NETWORKS to geolocation database...")
         local_networks_batch = []
 
-        # Handle OtherNetworks from config_dict (format: AZURE=192.168.60.0/24,FARM=192.168.230.0/24)
-        other_networks_str = config_dict.get("OtherNetworks", "")
         other_networks_set = set()
-        if other_networks_str:
-            for pair in other_networks_str.split(","):
-                if "=" in pair:
-                    site_name, network = pair.split("=", 1)
-                    site_name = site_name.strip()
-                    network = network.strip()
-                    try:
-                        ipaddress.ip_network(network, strict=False)
-                    except ValueError as exc:
-                        log_warn(
-                            logger,
-                            f"[WARN] Invalid OtherNetworks entry {network}: {exc}",
-                        )
-                        continue
-                    start_ip, end_ip, netmask = ip_network_to_range(network)
-                    if start_ip is not None:
-                        local_networks_batch.append(
-                            (network, start_ip, end_ip, netmask, site_name)
-                        )
-                        other_networks_set.add(network)
+        for site_name, network in get_other_networks(config_dict):
+            start_ip, end_ip, netmask = ip_network_to_range(network)
+            if start_ip is not None:
+                local_networks_batch.append(
+                    (network, start_ip, end_ip, netmask, site_name)
+                )
+                other_networks_set.add(network)
 
         for network in LOCAL_NETWORKS:
             if network in other_networks_set:

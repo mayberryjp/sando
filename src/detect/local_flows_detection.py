@@ -64,9 +64,7 @@ def local_flows_detection(rows, config_dict):
                     f"{src_ip}_{dst_ip}_{protocol}_{dst_port}_LocalFlowsDetection"
                 )
             else:
-                alert_id = (
-                    f"{src_ip}_{dst_ip}_{protocol}_{src_port}_{dst_port}_LocalFlowsDetection"
-                )
+                alert_id = f"{src_ip}_{dst_ip}_{protocol}_{src_port}_{dst_port}_LocalFlowsDetection"
 
             log_info(
                 logger, f"[INFO] Flow involves two local hosts: {src_ip} and {dst_ip}"

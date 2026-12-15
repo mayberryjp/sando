@@ -214,9 +214,9 @@ def get_dead_connections_from_database():
     traffic in one direction but not in the reverse direction.
 
     Returns:
-        list: A list of tuples containing information about potential dead connections.
-              Each tuple includes initiator_ip, responder_ip, responder_port,
-              protocol, tags, and packet counts.
+        list: Standard twelve-field flow tuples: source IP, destination IP,
+              source port, destination port, protocol, packets, bytes,
+              flow_start, flow_end, last_seen, times_seen, and tags.
               Returns an empty list if no data is found or an error occurs.
     """
     logger = logging.getLogger(__name__)

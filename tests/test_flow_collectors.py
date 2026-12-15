@@ -1199,7 +1199,11 @@ class FlowCollectorTests(unittest.TestCase):
         ), patch.object(
             geolocation,
             "get_config_settings",
-            return_value={**self.config, "MaxMindAPIKey": "test-key"},
+            return_value={
+                **self.config,
+                "MaxMindAPIKey": "test-key",
+                "OtherNetworks": "REMOTE4=198.51.100.0/24, REMOTE6=2001:db8:2::/64",
+            },
         ), patch.object(
             geolocation.requests, "get"
         ) as get:
@@ -1212,6 +1216,8 @@ class FlowCollectorTests(unittest.TestCase):
             )
         )
         self.assertEqual(geolocation.lookup_ip_country("2001:db9::1"), "Example")
+        self.assertEqual(geolocation.lookup_ip_country("198.51.100.20"), "REMOTE4")
+        self.assertEqual(geolocation.lookup_ip_country("2001:db8:2::20"), "REMOTE6")
 
     def test_asn_import_reads_combined_ipv4_ipv6_data(self):
         Path(self.temp.name, "asn_full.json").write_text(

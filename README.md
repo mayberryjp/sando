@@ -741,7 +741,7 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `IncorrectAuthoritativeDnsDetection` | `0` | Detect incorrect authoritative DNS behavior. |
 | `BypassLocalNtpDetection` | `0` | Detect clients bypassing approved local NTP servers. |
 | `IncorrectNtpStratrumDetection` | `0` | Detect incorrect NTP stratum behavior. |
-| `DeadConnectionDetection` | `0` | Detect dead or stale connections. |
+| `DeadConnectionDetection` | `0` | Detect unanswered TCP flows from local sources; alert details show the destination service port. |
 | `ReputationListDetection` | `0` | Detect traffic to reputation-list networks. |
 | `VpnTrafficDetection` | `0` | Detect VPN traffic. |
 | `HighRiskPortDetection` | `0` | Detect traffic involving high-risk ports. |
@@ -797,6 +797,7 @@ and can be removed manually through the allowlist UI or API.
 | Key | Default | Description |
 | --- | --- | --- |
 | `LocalNetworks` | `[]` | Local network CIDRs. |
+| `OtherNetworks` | empty | Named CIDRs used for geolocation labels and reputation-destination exclusions. |
 | `StartCollector` | `1` | Start the NetFlow collector. |
 | `StartIpfixCollector` | `1` | Start the independent IPv4/IPv6 IPFIX v10 collector. |
 | `StartSynthetics` | `1` | Send ten synthetic UDP probes/minute to each enabled flow collector. |
@@ -817,6 +818,13 @@ and can be removed manually through the allowlist UI or API.
 | `MaxPackets` | `30000` | Packet threshold for high-bandwidth detection. |
 | `MaxBytes` | `30000000` | Byte threshold for high-bandwidth detection. |
 | `TrafficStatsPurgeIntervalDays` | `31` | Age in days before traffic stats are purged. |
+
+`OtherNetworks` uses comma-separated `NAME=CIDR` entries, for example
+`REMOTE=192.0.2.0/24,CLOUD=2001:db8:2::/64`. Reputation detection skips
+destinations inside these IPv4/IPv6 ranges, even when a broader reputation
+entry matches or the reputation data was already loaded. Invalid entries are
+logged and ignored; other destinations are still checked. This does not
+reclassify the networks as local or suppress other detection types.
 
 The backend also removes `dbperformance` records older than 180 days at startup.
 

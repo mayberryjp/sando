@@ -32,10 +32,7 @@ def detect_dead_connections(config_dict):
 
     for row in dead_connections:
 
-        src_ip = row[0]
-        dst_ip = row[1]
-        dst_port = row[2]
-        protocol = row[5]
+        src_ip, dst_ip, _, dst_port, protocol = row[:5]
 
         # Skip if src_ip is not in LOCAL_NETWORKS
         if not is_ip_in_range(src_ip, LOCAL_NETWORKS):

@@ -4,7 +4,7 @@ import logging
 import sqlite3
 
 from src.database.core import connect_to_db, disconnect_from_db
-from src.utils.locallogging import log_error, log_info
+from src.utils.locallogging import log_error, log_info, log_warn
 
 
 def get_management_networks(config_dict):
@@ -24,6 +24,32 @@ def get_management_networks(config_dict):
         return [ipaddress.ip_network(cidr, strict=False) for cidr in cidrs]
     except ValueError as exc:
         raise ValueError(f"Invalid ManagementNetworks entry: {exc}") from exc
+
+
+def get_other_networks(config_dict):
+    """Return validated (name, CIDR) pairs from comma-separated OtherNetworks."""
+    logger = logging.getLogger(__name__)
+    raw = config_dict.get("OtherNetworks", "")
+    if not isinstance(raw, str):
+        log_warn(logger, "[WARN] OtherNetworks must contain comma-separated NAME=CIDR entries")
+        return []
+
+    networks = []
+    for pair in raw.split(","):
+        if not pair.strip():
+            continue
+        if "=" not in pair:
+            log_warn(logger, f"[WARN] Invalid OtherNetworks entry {pair}: expected NAME=CIDR")
+            continue
+        name, network = pair.split("=", 1)
+        network = network.strip()
+        try:
+            ipaddress.ip_network(network, strict=False)
+        except ValueError as exc:
+            log_warn(logger, f"[WARN] Invalid OtherNetworks entry {network}: {exc}")
+            continue
+        networks.append((name.strip(), network))
+    return networks
 
 
 def get_routers(config_dict, ip_version=None):

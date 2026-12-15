@@ -1,7 +1,7 @@
 import ipaddress
 import logging
 
-from src.database.configuration import get_local_network_cidrs
+from src.database.configuration import get_local_network_cidrs, get_other_networks
 from src.notifications.core import handle_alert
 from src.utils.locallogging import log_info
 from src.utils.network import ip_to_int, is_ip_in_range
@@ -10,6 +10,7 @@ from src.utils.network import ip_to_int, is_ip_in_range
 def detect_reputation_flows(rows, config_dict, reputation_data):
     """
     Detect flows where a local IP communicates with an IP on the reputation list.
+    Destinations within OtherNetworks are excluded.
 
     Args:
         rows: List of flow records.
@@ -45,6 +46,10 @@ def detect_reputation_flows(rows, config_dict, reputation_data):
 
     # Get local networks from the configuration
     LOCAL_NETWORKS = get_local_network_cidrs(config_dict)
+    OTHER_NETWORKS = [
+        ipaddress.ip_network(network, strict=False)
+        for _, network in get_other_networks(config_dict)
+    ]
 
     # Process rows
     total = len(rows)
@@ -58,6 +63,9 @@ def detect_reputation_flows(rows, config_dict, reputation_data):
         dst_ip_int = ip_to_int(dst_ip)
 
         if not src_ip_int or not dst_ip_int:
+            continue
+
+        if is_ip_in_range(dst_ip, OTHER_NETWORKS):
             continue
 
         # Check if src_ip or dst_ip is in LOCAL_NETWORKS
