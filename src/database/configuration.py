@@ -31,7 +31,10 @@ def get_other_networks(config_dict):
     logger = logging.getLogger(__name__)
     raw = config_dict.get("OtherNetworks", "")
     if not isinstance(raw, str):
-        log_warn(logger, "[WARN] OtherNetworks must contain comma-separated NAME=CIDR entries")
+        log_warn(
+            logger,
+            "[WARN] OtherNetworks must contain comma-separated NAME=CIDR entries",
+        )
         return []
 
     networks = []
@@ -39,7 +42,9 @@ def get_other_networks(config_dict):
         if not pair.strip():
             continue
         if "=" not in pair:
-            log_warn(logger, f"[WARN] Invalid OtherNetworks entry {pair}: expected NAME=CIDR")
+            log_warn(
+                logger, f"[WARN] Invalid OtherNetworks entry {pair}: expected NAME=CIDR"
+            )
             continue
         name, network = pair.split("=", 1)
         network = network.strip()
