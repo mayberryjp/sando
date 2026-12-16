@@ -5,6 +5,7 @@ from datetime import datetime
 from src.database.core import connect_to_db, disconnect_from_db, run_timed_query
 from src.utils.ignorelist import build_ignorelist_flow_filter
 from src.utils.locallogging import log_error, log_info
+from src.utils.network import is_ip_in_range
 
 
 def update_all_flows(rows, config_dict):
@@ -77,9 +78,11 @@ def update_all_flows(rows, config_dict):
         )
 
 
-def update_tag_to_allflows(table_name, tag, src_ip, dst_ip, dst_port):
+def update_tag_to_allflows(
+    table_name, tag, src_ip, dst_ip, dst_port, protocol, local_networks
+):
     """
-    Update the tag for a specific row in the database.
+    Tag eligible stored members of a normalized local-source four-tuple.
 
     Args:
         table_name (str): The table name.
@@ -87,6 +90,8 @@ def update_tag_to_allflows(table_name, tag, src_ip, dst_ip, dst_port):
         src_ip (str): The source IP address.
         dst_ip (str): The destination IP address.
         dst_port (int): The destination port.
+        protocol (int): The connection protocol.
+        local_networks: Configured local network CIDRs.
 
     Returns:
         bool: True if the update was successful, False otherwise.
@@ -99,42 +104,43 @@ def update_tag_to_allflows(table_name, tag, src_ip, dst_ip, dst_port):
     try:
         cursor = conn.cursor()
 
-        # Retrieve the existing tag using run_timed_query
-        select_query = f"""
-            SELECT tags FROM {table_name}
-            WHERE src_ip = ? AND dst_ip = ? AND dst_port = ?
-            AND tags not like '%DeadConnectionDetection%'
-        """
-        result_rows, _ = run_timed_query(
-            cursor,
-            select_query,
-            params=(src_ip, dst_ip, dst_port),
-            description="update_tag_to_allflows_select_tags",
-            fetch_all=True,
-        )
-        result = result_rows[0] if result_rows else None
-
-        existing_tag = (
-            result[0] if result and result[0] else ""
-        )  # Get the existing tag or default to an empty string
-
-        # Append the new tag to the existing tag
-        updated_tag = f"{existing_tag}{tag}" if existing_tag else tag
-
-        # Update the tag in the database
         cursor.execute(
             f"""
             UPDATE {table_name}
-            SET tags = ?
-            WHERE src_ip = ? AND dst_ip = ? AND dst_port = ?
-        """,
-            (updated_tag, src_ip, dst_ip, dst_port),
+            SET tags = COALESCE(tags, '') || ?
+            WHERE (
+                (src_ip = ? AND dst_ip = ? AND dst_port = ?
+                 AND src_port > dst_port)
+                OR
+                (? AND src_ip = ? AND dst_ip = ? AND src_port = ?
+                 AND dst_port > src_port)
+            )
+            AND protocol = ?
+            AND packets > 0
+            AND tags NOT LIKE '%DeadConnectionDetection%'
+            AND tags NOT LIKE '%Broadcast;%'
+            AND tags NOT LIKE '%Multicast;%'
+            AND tags NOT LIKE '%LinkLocal;%'
+            AND INSTR(COALESCE(tags, ''), ?) = 0
+            """,
+            (
+                tag,
+                src_ip,
+                dst_ip,
+                dst_port,
+                not is_ip_in_range(dst_ip, local_networks),
+                dst_ip,
+                src_ip,
+                dst_port,
+                protocol,
+                tag,
+            ),
         )
         conn.commit()
 
         log_info(
             logger,
-            f"[INFO] Tag '{tag}' added to flow: {src_ip} -> {dst_ip}:{dst_port}. Updated tag: '{updated_tag}'",
+            f"[INFO] Tag '{tag}' added to connection: {src_ip} -> {dst_ip}:{dst_port}",
         )
         return True
     except sqlite3.Error as e:
@@ -208,15 +214,26 @@ def get_flows_by_source_ip(src_ip):
             disconnect_from_db(conn)
 
 
-def get_dead_connections_from_database():
+def get_dead_connections_from_database(local_networks):
     """
     Identify potential dead connections in the network by finding flows that have
-    traffic in one direction but not in the reverse direction.
+    traffic in one direction but not in the reverse direction. Normalize before
+    filtering source port > destination port and grouping by source IP,
+    destination IP, destination port, and protocol. Any matching reverse packets
+    exclude the entire group. Ignore-list tags do not exclude candidates.
+
+    Args:
+        local_networks: Configured local network CIDRs. Results always have a
+            local source, swapping both IPs and ports if only the destination
+            is local. Local-to-local flows retain their stored direction;
+            flows with no local endpoint are excluded.
 
     Returns:
         list: Standard twelve-field flow tuples: source IP, destination IP,
               source port, destination port, protocol, packets, bytes,
               flow_start, flow_end, last_seen, times_seen, and tags.
+              The source-port slot is 0 because the group has no single source
+              port. Packet/byte counters retain the stored traffic direction.
               Returns an empty list if no data is found or an error occurs.
     """
     logger = logging.getLogger(__name__)
@@ -229,57 +246,76 @@ def get_dead_connections_from_database():
             return []
 
         cursor = conn.cursor()
+        conn.create_function(
+            "is_local_ip", 1, lambda ip: is_ip_in_range(ip, local_networks)
+        )
 
         # Use run_timed_query for the complex query to identify potential dead connections
         query = """
-               WITH ConnectionPairs AS (
-                    SELECT
-                        a1.src_ip as initiator_ip,
-                        a1.dst_ip as responder_ip,
-                        a1.src_port as initiator_port,
-                        a1.dst_port as responder_port,
-                        a1.protocol as connection_protocol,
-                        a1.packets as forward_packets,
-                        a1.bytes as forward_bytes,
-                        a1.times_seen as forward_seen,
-                        a1.tags as row_tags,
-                        COALESCE(a2.packets, 0) as reverse_packets,
-                        COALESCE(a2.bytes, 0) as reverse_bytes,
-                        COALESCE(a2.times_seen, 0) as reverse_seen
-                    FROM allflows a1
-                    LEFT JOIN allflows a2 ON
-                        a2.src_ip = a1.dst_ip
-                        AND a2.dst_ip = a1.src_ip
-                        AND a2.src_port = a1.dst_port
-                        AND a2.dst_port = a1.src_port
-                        AND a2.protocol = a1.protocol
-                )
+            WITH ConnectionPairs AS (
                 SELECT
-                    initiator_ip,
-                    responder_ip,
-                    initiator_port,
-                    responder_port,
-                    connection_protocol,
+                    a1.src_ip AS initiator_ip,
+                    a1.dst_ip AS responder_ip,
+                    a1.src_port AS initiator_port,
+                    a1.dst_port AS responder_port,
+                    a1.protocol,
+                    a1.packets AS forward_packets,
+                    a1.bytes AS forward_bytes,
+                    a1.tags AS row_tags,
+                    COALESCE(a2.packets, 0) AS reverse_packets,
+                    COALESCE(a2.bytes, 0) AS reverse_bytes
+                FROM allflows a1
+                LEFT JOIN allflows a2 ON
+                    a2.src_ip = a1.dst_ip
+                    AND a2.dst_ip = a1.src_ip
+                    AND a2.src_port = a1.dst_port
+                    AND a2.dst_port = a1.src_port
+                    AND a2.protocol = a1.protocol
+                WHERE a1.protocol = 6
+                    AND a1.packets > 0
+                    AND (is_local_ip(a1.src_ip) OR is_local_ip(a1.dst_ip))
+                    AND a1.tags NOT LIKE '%DeadConnectionDetection%'
+                    AND a1.tags NOT LIKE '%Broadcast;%'
+                    AND a1.tags NOT LIKE '%Multicast;%'
+                    AND a1.tags NOT LIKE '%LinkLocal;%'
+                    AND a1.dst_ip NOT LIKE '224.%'
+                    AND a1.dst_ip NOT LIKE '239.%'
+                    AND a1.dst_ip NOT LIKE '255.%'
+            ),
+            Normalized AS (
+                SELECT
+                    CASE WHEN is_local_ip(initiator_ip)
+                         THEN initiator_ip ELSE responder_ip END AS src_ip,
+                    CASE WHEN is_local_ip(initiator_ip)
+                         THEN responder_ip ELSE initiator_ip END AS dst_ip,
+                    CASE WHEN is_local_ip(initiator_ip)
+                         THEN initiator_port ELSE responder_port END AS src_port,
+                    CASE WHEN is_local_ip(initiator_ip)
+                         THEN responder_port ELSE initiator_port END AS dst_port,
+                    protocol,
                     row_tags,
-                    COUNT(*) as connection_count,
-                    sum(forward_packets) as f_packets,
-                    sum(reverse_packets) as r_packets,
-                    sum(forward_bytes) as f_bytes,
-                    sum(reverse_bytes) as r_bytes
+                    forward_packets,
+                    reverse_packets,
+                    forward_bytes,
+                    reverse_bytes
                 FROM ConnectionPairs
-                WHERE connection_protocol=6 -- Exclude ICMP and IGMP
-                AND row_tags not like '%DeadConnectionDetection%'
-                AND row_tags not like '%IgnoreList;%'
-                AND row_tags not like '%Broadcast;%'
-                AND row_tags not like '%Multicast;%'
-                AND row_tags not like '%LinkLocal;%'
-                AND responder_ip NOT LIKE '224.%'  -- Exclude multicast
-                AND responder_ip NOT LIKE '239.%'  -- Exclude multicast
-                AND responder_ip NOT LIKE '255.%'  -- Exclude broadcast
-                GROUP BY initiator_ip, responder_ip, responder_port, connection_protocol
-                HAVING
-                    f_packets > 2
-                    AND r_packets < 1
+            )
+            SELECT
+                src_ip,
+                dst_ip,
+                dst_port,
+                protocol,
+                COUNT(*) AS connection_count,
+                SUM(forward_packets) AS f_packets,
+                SUM(reverse_packets) AS r_packets,
+                SUM(forward_bytes) AS f_bytes,
+                SUM(reverse_bytes) AS r_bytes,
+                GROUP_CONCAT(row_tags, '') AS tags
+            FROM Normalized
+            WHERE src_port > dst_port
+            GROUP BY src_ip, dst_ip, dst_port, protocol
+            HAVING f_packets > 2 AND r_packets < 1
+            ORDER BY src_ip, dst_ip, dst_port, protocol
         """
         raw_rows, _ = run_timed_query(
             cursor,
@@ -293,26 +329,24 @@ def get_dead_connections_from_database():
         for row in raw_rows:
             initiator_ip = row[0]  # src_ip
             responder_ip = row[1]  # dst_ip
-            initiator_port = row[2]  # src_port
-            responder_port = row[3]  # dst_port
-            protocol = row[4]  # protocol
-            tags = row[5]  # tags
-            # connection_count = row[6]  # Not used in the restructured output
-            packets = row[7]  # forward_packets
-            bytes_ = row[9]  # forward_bytes (f_bytes)
+            responder_port = row[2]  # dst_port
+            protocol = row[3]
+            tags = row[9]
+            packets = row[5]  # forward_packets
+            bytes_ = row[7]  # forward_bytes
 
             # Create default values for missing fields
             current_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             flow_start = current_time  # Placeholder
             flow_end = current_time  # Placeholder
             last_seen = current_time  # Placeholder
-            times_seen = row[6]  # Default value
+            times_seen = row[4]  # Grouped record count
 
             # Create a restructured row with the requested field order
             restructured_row = (
                 initiator_ip,  # src_ip
                 responder_ip,  # dst_ip
-                initiator_port,
+                0,  # No single source port exists for an aggregated group.
                 responder_port,  # dst_port
                 protocol,  # protocol
                 packets,  # packets

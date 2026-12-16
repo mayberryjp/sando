@@ -4,6 +4,8 @@ import unittest
 from unittest.mock import patch
 
 from src.const import CONST_CREATE_ALERTS_SQL, CONST_CREATE_ALLFLOWS_SQL
+from src.database.allflows import get_dead_connections_from_database
+from src.database.configuration import get_local_network_cidrs
 from src.detect.detect_dead_connections import detect_dead_connections
 
 
@@ -56,7 +58,7 @@ class DeadConnectionDetectionTests(unittest.TestCase):
     def test_details_protocol_and_tagging_use_the_destination_service(self):
         for src, dst, src_port, dst_port in (
             ("192.0.2.10", "198.51.100.20", 33920, 443),
-            ("2001:db8:1::10", "2001:db8:2::20", 123, 8443),
+            ("2001:db8:1::10", "2001:db8:2::20", 50000, 8443),
         ):
             with self.subTest(src=src, dst_port=dst_port):
                 self.conn.execute("DELETE FROM allflows")
@@ -85,7 +87,7 @@ class DeadConnectionDetectionTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     json.loads(flow)[:7],
-                    [src, dst, src_port, dst_port, 6, 3, 300],
+                    [src, dst, 0, dst_port, 6, 3, 300],
                 )
                 self.assertEqual(
                     self.conn.execute("SELECT tags FROM allflows").fetchone()[0],
@@ -119,6 +121,169 @@ class DeadConnectionDetectionTests(unittest.TestCase):
         )
         for provider in self.providers:
             provider.assert_called_once()
+
+    def test_incoming_dead_connections_use_local_source_and_tag_stored_flow(self):
+        for local, remote in (
+            ("192.0.2.10", "198.51.100.20"),
+            ("2001:db8:1::10", "2001:db8:2::20"),
+        ):
+            with self.subTest(local=local):
+                self.conn.execute("DELETE FROM allflows")
+                self.conn.execute("DELETE FROM alerts")
+                for provider in self.providers:
+                    provider.reset_mock()
+                self.insert_flow(remote, local, 443, 33920)
+
+                detect_dead_connections(self.config)
+
+                alerts = self.conn.execute(
+                    "SELECT ip_address, flow, alert_enrichment_1, "
+                    "alert_enrichment_2 FROM alerts"
+                ).fetchall()
+                self.assertEqual(len(alerts), 1)
+                owner, flow, peer, port = alerts[0]
+                self.assertEqual((owner, peer, port), (local, remote, "443"))
+                self.assertEqual(
+                    json.loads(flow)[:7],
+                    [local, remote, 0, 443, 6, 3, 300],
+                )
+                self.assertEqual(
+                    self.conn.execute(
+                        "SELECT src_ip, dst_ip, src_port, dst_port, tags FROM allflows"
+                    ).fetchone(),
+                    (remote, local, 443, 33920, "ExistingTag;DeadConnectionDetection;"),
+                )
+                detect_dead_connections(self.config)
+                for provider in self.providers:
+                    provider.assert_called_once()
+
+    def test_query_normalizes_only_flows_with_an_external_source(self):
+        for flow in (
+            ("192.0.2.10", "198.51.100.20", 50000, 443),
+            ("198.51.100.21", "192.0.2.11", 8443, 50001),
+            ("192.0.2.12", "192.0.2.13", 50002, 22),
+            ("198.51.100.22", "203.0.113.1", 50003, 80),
+        ):
+            self.insert_flow(*flow)
+
+        rows = get_dead_connections_from_database(get_local_network_cidrs(self.config))
+
+        self.assertEqual(
+            {tuple(row[:5]) for row in rows},
+            {
+                ("192.0.2.10", "198.51.100.20", 0, 443, 6),
+                ("192.0.2.11", "198.51.100.21", 0, 8443, 6),
+                ("192.0.2.12", "192.0.2.13", 0, 22, 6),
+            },
+        )
+        self.assertTrue(all(len(row) == 12 for row in rows))
+        self.assertEqual(get_dead_connections_from_database(set()), [])
+
+    def test_query_preserves_dead_connection_filters_in_both_directions(self):
+        for incoming in (False, True):
+            for packets, tags, reverse_packets, expected_count in (
+                (2, "ExistingTag;", None, 0),
+                (3, "ExistingTag;", 1, 0),
+                (3, "ExistingTag;", 0, 1),
+                (3, "IgnoreList;", None, 1),
+                (3, "IgnoreList_AllowSourceOutbound;", None, 1),
+                (3, "DeadConnectionDetection;", None, 0),
+            ):
+                with self.subTest(
+                    incoming=incoming,
+                    packets=packets,
+                    tags=tags,
+                    reverse_packets=reverse_packets,
+                ):
+                    self.conn.execute("DELETE FROM allflows")
+                    src, dst = "192.0.2.10", "198.51.100.20"
+                    src_port, dst_port = 33920, 443
+                    if incoming:
+                        src, dst = dst, src
+                        src_port, dst_port = dst_port, src_port
+                    self.insert_flow(src, dst, src_port, dst_port)
+                    self.conn.execute(
+                        "UPDATE allflows SET packets = ?, tags = ?", (packets, tags)
+                    )
+                    if reverse_packets is not None:
+                        self.insert_flow(dst, src, dst_port, src_port)
+                        self.conn.execute(
+                            "UPDATE allflows SET packets = ? WHERE src_ip = ?",
+                            (reverse_packets, dst),
+                        )
+
+                    rows = get_dead_connections_from_database(
+                        get_local_network_cidrs(self.config)
+                    )
+
+                    self.assertEqual(len(rows), expected_count)
+
+    def test_normalized_four_tuple_merges_ports_and_tags_all_members(self):
+        local, peer = "192.0.2.10", "198.51.100.20"
+        self.insert_flow(local, peer, 33920, 443)
+        self.insert_flow(peer, local, 443, 33921)
+        self.conn.execute(
+            "UPDATE allflows SET tags = 'IgnoreList_AllowSourceOutbound;' "
+            "WHERE src_ip = ?",
+            (peer,),
+        )
+        self.conn.execute(
+            "UPDATE allflows SET packets = CASE WHEN src_ip = ? THEN 2 ELSE 1 END",
+            (local,),
+        )
+        self.insert_flow(local, peer, 80, 443)
+        self.insert_flow(peer, local, 8443, 443)
+        self.insert_flow(local, peer, 443, 443)
+        self.insert_flow(local, peer, 33922, 443)
+        self.conn.execute("UPDATE allflows SET protocol = 17 WHERE src_port = 33922")
+
+        rows = get_dead_connections_from_database(get_local_network_cidrs(self.config))
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][:7], (local, peer, 0, 443, 6, 3, 600))
+        self.assertEqual(rows[0][10], 2)
+
+        detect_dead_connections(self.config)
+        detect_dead_connections(self.config)
+
+        alerts = self.conn.execute("SELECT id, flow, times_seen FROM alerts").fetchall()
+        self.assertEqual(len(alerts), 1)
+        identifier, flow, times_seen = alerts[0]
+        self.assertEqual(identifier, f"{local}_{peer}_6_443_DeadConnection")
+        self.assertEqual(json.loads(flow)[:7], [local, peer, 0, 443, 6, 3, 600])
+        self.assertEqual(times_seen, 1)
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT src_ip, src_port, tags FROM allflows "
+                "WHERE tags LIKE '%DeadConnectionDetection%' ORDER BY src_ip"
+            ).fetchall(),
+            [
+                (local, 33920, "ExistingTag;DeadConnectionDetection;"),
+                (peer, 443, "IgnoreList_AllowSourceOutbound;DeadConnectionDetection;"),
+            ],
+        )
+        for provider in self.providers:
+            provider.assert_called_once()
+
+    def test_return_traffic_on_any_member_excludes_the_whole_normalized_group(self):
+        local, peer = "192.0.2.10", "198.51.100.20"
+        self.insert_flow(local, peer, 33920, 443)
+        self.insert_flow(peer, local, 443, 33921)
+        self.insert_flow(local, peer, 33922, 443)
+        self.insert_flow(peer, local, 443, 33922)
+        self.conn.execute(
+            "UPDATE allflows SET packets = 1, tags = 'DeadConnectionDetection;' "
+            "WHERE src_ip = ? AND dst_port = 33922",
+            (peer,),
+        )
+
+        rows = get_dead_connections_from_database(get_local_network_cidrs(self.config))
+        detect_dead_connections(self.config)
+
+        self.assertEqual(rows, [])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
+        for provider in self.providers:
+            provider.assert_not_called()
 
 
 if __name__ == "__main__":

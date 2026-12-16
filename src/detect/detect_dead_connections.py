@@ -7,16 +7,13 @@ from src.database.allflows import (
 from src.database.configuration import get_local_network_cidrs
 from src.notifications.core import handle_alert
 from src.utils.locallogging import log_error, log_info
-from src.utils.network import is_ip_in_range
 
 
 def detect_dead_connections(config_dict):
     """
-    Detect dead connections by finding flows with:
-    - Multiple sent packets but no received packets
-    - Seen multiple times
-    - Not ICMP or IGMP protocols
-    - Not multicast or broadcast destinations
+    Detect normalized local-source TCP groups with more than two recorded
+    packets and no reverse packets on any member. Source ports must exceed
+    destination ports after normalization but are not part of the grouping.
 
     Args:
         config_dict: Dictionary containing configuration settings
@@ -26,17 +23,13 @@ def detect_dead_connections(config_dict):
 
     # Get local networks from the configuration
     LOCAL_NETWORKS = get_local_network_cidrs(config_dict)
-    dead_connections = get_dead_connections_from_database()
+    dead_connections = get_dead_connections_from_database(LOCAL_NETWORKS)
     # ignorelist_entries = get_ignorelist()
     log_info(logger, f"[INFO] Found {len(dead_connections)} potential dead connections")
 
     for row in dead_connections:
 
         src_ip, dst_ip, _, dst_port, protocol = row[:5]
-
-        # Skip if src_ip is not in LOCAL_NETWORKS
-        if not is_ip_in_range(src_ip, LOCAL_NETWORKS):
-            continue
 
         alert_id = f"{src_ip}_{dst_ip}_{protocol}_{dst_port}_DeadConnection"
 
@@ -54,7 +47,13 @@ def detect_dead_connections(config_dict):
 
         # Add a Tag to the matching row using update_tag
         if not update_tag_to_allflows(
-            "allflows", "DeadConnectionDetection;", src_ip, dst_ip, dst_port
+            "allflows",
+            "DeadConnectionDetection;",
+            src_ip,
+            dst_ip,
+            dst_port,
+            protocol,
+            LOCAL_NETWORKS,
         ):
             log_error(
                 logger,

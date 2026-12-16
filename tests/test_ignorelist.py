@@ -154,7 +154,11 @@ class IgnorelistDirectionTests(unittest.TestCase):
                     self.conn.commit()
                     self.assertTrue(
                         insert_ignorelist_entry(
-                            "LocalServerExposed", src, dst, dport, protocol,
+                            "LocalServerExposed",
+                            src,
+                            dst,
+                            dport,
+                            protocol,
                             src_port=sport,
                         )
                     )
@@ -165,12 +169,30 @@ class IgnorelistDirectionTests(unittest.TestCase):
                     self.assert_matching_flows(
                         rule,
                         [
-                            (("203.0.113.1", "10.4.20.13", 51000, 5555, protocol), True),
-                            (("203.0.113.2", "10.4.20.13", 52000, 5555, protocol), True),
-                            (("10.4.20.13", "203.0.113.2", 5555, 52000, protocol), True),
-                            (("10.4.20.13", "203.0.113.2", 52000, 5555, protocol), False),
-                            (("203.0.113.2", "10.4.20.14", 52000, 5555, protocol), False),
-                            (("203.0.113.2", "10.4.20.13", 52000, 5556, protocol), False),
+                            (
+                                ("203.0.113.1", "10.4.20.13", 51000, 5555, protocol),
+                                True,
+                            ),
+                            (
+                                ("203.0.113.2", "10.4.20.13", 52000, 5555, protocol),
+                                True,
+                            ),
+                            (
+                                ("10.4.20.13", "203.0.113.2", 5555, 52000, protocol),
+                                True,
+                            ),
+                            (
+                                ("10.4.20.13", "203.0.113.2", 52000, 5555, protocol),
+                                False,
+                            ),
+                            (
+                                ("203.0.113.2", "10.4.20.14", 52000, 5555, protocol),
+                                False,
+                            ),
+                            (
+                                ("203.0.113.2", "10.4.20.13", 52000, 5556, protocol),
+                                False,
+                            ),
                             (("203.0.113.2", "10.4.20.13", 52000, 5555, 1), False),
                         ],
                     )

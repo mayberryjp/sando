@@ -31,6 +31,15 @@ Videos:
 - Detect **new hosts** joining your network.
 - Monitor **local, router, and foreign flows**.
 - Identify **new outbound connections** and **high-bandwidth flows**.
+- Dead-connection results always show a host in `LocalNetworks` as the source,
+  swapping IPs and ports when only the destination is local. After normalization,
+  only source ports greater than destination ports qualify. Results group by
+  source IP, destination IP, destination port, and protocol, ignoring source port.
+  Any matched reverse packets exclude the entire group. Ignore-list tags do not
+  exclude candidates; already-dead-tagged candidates are skipped. Local-to-local
+  flows retain their direction; flows with no local endpoint are excluded.
+  Counters retain the recorded traffic direction. The standard alert-flow payload
+  uses `0` in its source-port slot because an aggregate has no single source port.
 
 ### 🌍 **Geolocation and Reputation**
 - Detect traffic to **banned countries**.
