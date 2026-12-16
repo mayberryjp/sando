@@ -84,6 +84,18 @@ For example, `A -> B:5555` allows `A:51000 -> B:5555` and its reply
 connection. Live tagging, historical-flow tagging, and alert cleanup use these
 same semantics. This is tuple matching, not stateful connection tracking.
 
+### Exposed local server action
+
+"Allowlist As Local Server Port Exposed To Internet" creates a rule with source
+`"*"` and the local server's IP, service port, and selected protocol. When the
+selected flow has the local server as its source, the backend uses that flow's
+`src_ip` and `src_port` as the rule's destination IP and port. For an inbound
+flow, it keeps `dst_ip` and `dst_port`. Both orientations must store source
+`"*"` so other clients can access the same service; replies also match.
+
+Existing exposed-server rules with a specific stored source IP are not
+automatically rewritten. Delete and recreate those rules using this action.
+
 Deploying the direction-matching fix does not rewrite existing stored tags or
 restore previously deleted alerts. Newly collected flows use the corrected
 matching; collectors must be restarted to load the updated code.

@@ -402,7 +402,6 @@ def insert_ignorelist_entry(
                 logger,
                 f"[INFO] Special handling: 'LocalServerExposed' found in ignorelist_id: {ignorelist_id}",
             )
-            # You can add any special logic here if needed
             from src.database.configuration import get_config_settings
             from src.utils.tags import is_ip_in_range
 
@@ -410,8 +409,8 @@ def insert_ignorelist_entry(
             LOCAL_NETWORKS = get_local_network_cidrs(config_dict)
             if is_ip_in_range(src_ip, LOCAL_NETWORKS):
                 dst_ip = src_ip
-                src_ip = "*"
                 dst_port = src_port
+            src_ip = "*"
             ignorelist_id = f"LocalServerExposed_Source:*_DestIp:{dst_ip}_DstPort:{dst_port}_Protocol:{protocol}"
         else:
             ignorelist_id = f"AllowExactFlow_Source:{src_ip}_DestIp:{dst_ip}_DstPort:{dst_port}_Protocol:{protocol}"

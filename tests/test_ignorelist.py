@@ -20,6 +20,7 @@ from src.database.ignorelist import (
     get_ignorelist,
     import_ignorelists,
     initialize_ignorelist_database,
+    insert_ignorelist_entry,
     update_ignorelist_activity,
 )
 from src.routers.ignorelist import setup_ignorelist_routes
@@ -33,16 +34,21 @@ class IgnorelistDirectionTests(unittest.TestCase):
         database = Path(directory.name) / "direction.db"
         self.conn = sqlite3.connect(database)
         self.addCleanup(self.conn.close)
-        self.conn.executescript(CONST_CREATE_ALLFLOWS_SQL + CONST_CREATE_ALERTS_SQL)
+        self.conn.executescript(
+            CONST_CREATE_ALLFLOWS_SQL
+            + CONST_CREATE_ALERTS_SQL
+            + CONST_CREATE_IGNORELIST_SQL
+        )
         database_patch = patch.dict(
             "src.database.core.TABLE_DB_MAP",
-            {name: str(database) for name in ("allflows", "alerts")},
+            {name: str(database) for name in ("allflows", "alerts", "ignorelist")},
         )
         database_patch.start()
         self.addCleanup(database_patch.stop)
         for module in (
             "src.database.allflows",
             "src.database.alerts",
+            "src.database.ignorelist",
             "src.detect.detect_new_outbound_connections",
         ):
             for name in ("log_info", "log_error"):
@@ -133,6 +139,41 @@ class IgnorelistDirectionTests(unittest.TestCase):
                 (("10.4.60.13", "10.4.20.13", 51000, 5555, 6), False),
             ],
         )
+
+    def test_exposed_server_action_allows_any_source_in_both_flow_directions(self):
+        for protocol in (6, 17):
+            for src, dst, sport, dport in (
+                ("203.0.113.1", "10.4.20.13", 51000, 5555),
+                ("10.4.20.13", "203.0.113.1", 5555, 51000),
+            ):
+                with self.subTest(protocol=protocol, src=src), patch(
+                    "src.database.configuration.get_config_settings",
+                    return_value={"LocalNetworks": '[{"cidr": "10.4.0.0/16"}]'},
+                ):
+                    self.conn.execute("DELETE FROM ignorelist")
+                    self.conn.commit()
+                    self.assertTrue(
+                        insert_ignorelist_entry(
+                            "LocalServerExposed", src, dst, dport, protocol,
+                            src_port=sport,
+                        )
+                    )
+                    entries = get_ignorelist()
+                    self.assertEqual(len(entries), 1)
+                    rule = entries[0]
+                    self.assertEqual(rule[1:], ("*", "10.4.20.13", 5555, protocol))
+                    self.assert_matching_flows(
+                        rule,
+                        [
+                            (("203.0.113.1", "10.4.20.13", 51000, 5555, protocol), True),
+                            (("203.0.113.2", "10.4.20.13", 52000, 5555, protocol), True),
+                            (("10.4.20.13", "203.0.113.2", 5555, 52000, protocol), True),
+                            (("10.4.20.13", "203.0.113.2", 52000, 5555, protocol), False),
+                            (("203.0.113.2", "10.4.20.14", 52000, 5555, protocol), False),
+                            (("203.0.113.2", "10.4.20.13", 52000, 5556, protocol), False),
+                            (("203.0.113.2", "10.4.20.13", 52000, 5555, 1), False),
+                        ],
+                    )
 
     def test_reverse_initiation_reaches_outbound_detection_but_allowed_flow_does_not(
         self,
