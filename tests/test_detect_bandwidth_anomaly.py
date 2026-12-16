@@ -36,9 +36,11 @@ class BandwidthAnomalyTests(unittest.TestCase):
             }
             for index, value in enumerate(history + [current])
         ]
-        config = {} if multiplier is None else {
-            "BandwidthAnomalyMuliplierThreshold": multiplier
-        }
+        config = (
+            {}
+            if multiplier is None
+            else {"BandwidthAnomalyMuliplierThreshold": multiplier}
+        )
         detect_bandwidth_anomaly(config)
         self.get_traffic_stats_for_ip.assert_called_once_with(self.IP, hours=101)
 
@@ -58,9 +60,7 @@ class BandwidthAnomalyTests(unittest.TestCase):
 
     def test_inclusive_interpolation_and_configured_multiplier(self):
         self.detect([100] * 98 + [1000, 2000], 3031, multiplier="3")
-        self.assertEqual(
-            self.handle_alert.call_args.args[7], "Threshold: 3030.00"
-        )
+        self.assertEqual(self.handle_alert.call_args.args[7], "Threshold: 3030.00")
 
     def test_missing_history_or_current_hour_does_not_alert(self):
         for history, current in (
@@ -106,9 +106,7 @@ class TrafficStatsHistoryTests(unittest.TestCase):
         prefix = "src.database.trafficstats."
         with patch(prefix + "datetime") as clock, patch(
             prefix + "connect_to_db", return_value=conn
-        ), patch(prefix + "disconnect_from_db"), patch(
-            prefix + "log_info"
-        ), patch(
+        ), patch(prefix + "disconnect_from_db"), patch(prefix + "log_info"), patch(
             prefix + "log_error", side_effect=AssertionError
         ), patch(
             "src.database.core.insert_dbperformance"
