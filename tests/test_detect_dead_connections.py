@@ -7,6 +7,7 @@ from src.const import CONST_CREATE_ALERTS_SQL, CONST_CREATE_ALLFLOWS_SQL
 from src.database.allflows import get_dead_connections_from_database
 from src.database.configuration import get_local_network_cidrs
 from src.detect.detect_dead_connections import detect_dead_connections
+from src.utils.network import is_ip_in_range
 
 
 class DeadConnectionDetectionTests(unittest.TestCase):
@@ -217,6 +218,27 @@ class DeadConnectionDetectionTests(unittest.TestCase):
                     )
 
                     self.assertEqual(len(rows), expected_count)
+
+    def test_query_reuses_ip_checks_without_caching_across_config_changes(self):
+        for port in range(50000, 50100):
+            self.insert_flow("192.0.2.10", "198.51.100.20", port, 443)
+
+        with patch(
+            "src.database.allflows.is_ip_in_range", wraps=is_ip_in_range
+        ) as check_ip:
+            rows = get_dead_connections_from_database({"192.0.2.0/24"})
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][5], 300)
+            self.assertGreater(check_ip.call_count, 0)
+            self.assertLessEqual(check_ip.call_count, 2)
+
+            check_ip.reset_mock()
+            rows = get_dead_connections_from_database({"198.51.100.0/24"})
+
+            self.assertEqual(rows, [])
+            self.assertGreater(check_ip.call_count, 0)
+            self.assertLessEqual(check_ip.call_count, 2)
 
     def test_normalized_four_tuple_merges_ports_and_tags_all_members(self):
         local, peer = "192.0.2.10", "198.51.100.20"

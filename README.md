@@ -40,6 +40,9 @@ Videos:
   flows retain their direction; flows with no local endpoint are excluded.
   Counters retain the recorded traffic direction. The standard alert-flow payload
   uses `0` in its source-port slot because an aggregate has no single source port.
+  Each historical query caches local-network membership for up to 65,536 IPs,
+  avoiding repeated IP/CIDR parsing across flows. The cache is discarded after
+  the query so local-network configuration changes apply on the next run.
 
 ### 🌍 **Geolocation and Reputation**
 - Detect traffic to **banned countries**.

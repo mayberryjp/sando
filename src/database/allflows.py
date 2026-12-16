@@ -1,6 +1,7 @@
 import logging
 import sqlite3
 from datetime import datetime
+from functools import lru_cache
 
 from src.database.core import connect_to_db, disconnect_from_db, run_timed_query
 from src.utils.ignorelist import build_ignorelist_flow_filter
@@ -246,9 +247,12 @@ def get_dead_connections_from_database(local_networks):
             return []
 
         cursor = conn.cursor()
-        conn.create_function(
-            "is_local_ip", 1, lambda ip: is_ip_in_range(ip, local_networks)
-        )
+
+        @lru_cache(maxsize=65536)
+        def is_local_ip(ip):
+            return is_ip_in_range(ip, local_networks)
+
+        conn.create_function("is_local_ip", 1, is_local_ip)
 
         # Use run_timed_query for the complex query to identify potential dead connections
         query = """

@@ -197,7 +197,9 @@ class IgnorelistDirectionTests(unittest.TestCase):
                         ],
                     )
 
-    def test_exposed_server_action_clears_matching_alerts_when_rule_already_exists(self):
+    def test_exposed_server_action_clears_matching_alerts_when_rule_already_exists(
+        self,
+    ):
         flows = [
             ("203.0.113.1", "10.4.20.13", 51000, 5555, 6),
             ("203.0.113.2", "10.4.20.13", 52000, 5555, 6),
