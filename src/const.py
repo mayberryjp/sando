@@ -505,7 +505,7 @@ CONST_INSTALL_CONFIGS = [
     ("RemoveBroadcastFlows", 1),
     ("HighRiskPortDetection", "0"),
     ("BandwidthAnomalyDetection", "0"),
-    ("BandwidthAnomalyMuliplierThreshold", "10"),
+    ("BandwidthAnomalyMuliplierThreshold", "2"),
     ("HighRiskPorts", "135,137,138,139,445,25,587,22,23,3389"),
     ("MaxUniqueDestinations", "30"),
     ("ManyDestinationsDetection", "0"),

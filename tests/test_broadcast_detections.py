@@ -151,9 +151,7 @@ class BroadcastDetectionTests(unittest.TestCase):
             "DiscoveryNmapOsFingerprint": 1,
         }
         with (
-            patch(
-                "src.processes.discovery.get_config_settings", return_value=config
-            ),
+            patch("src.processes.discovery.get_config_settings", return_value=config),
             patch(
                 "src.processes.discovery.get_localhosts",
                 return_value=eligible | {"192.0.2.255", "255.255.255.255"},
@@ -235,9 +233,7 @@ class BroadcastDetectionTests(unittest.TestCase):
                 patch("src.utils.detections.detect_high_risk_ports") as high_risk,
             ):
                 run_detectors(rows, config)
-                self.assertEqual(
-                    [call.args[4] for call in alert.call_args_list], rows
-                )
+                self.assertEqual([call.args[4] for call in alert.call_args_list], rows)
                 high_risk.assert_called_once_with(
                     [unicast] if remove_broadcast else rows, config
                 )

@@ -4,6 +4,14 @@ import logging
 from src.utils.locallogging import log_error, log_info, log_warn
 
 
+def normalize_flow_direction(flow):
+    """Return a higher-to-lower-port TCP/UDP flow without modifying the input."""
+    src_ip, dst_ip, src_port, dst_port, protocol = flow[:5]
+    if protocol in (6, 17) and src_port < dst_port:
+        return [dst_ip, src_ip, dst_port, src_port, *flow[4:]]
+    return flow
+
+
 def is_ip_in_range(ip, ranges):
     """Check if an IP address is within the specified ranges."""
     logger = logging.getLogger(__name__)

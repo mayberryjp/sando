@@ -183,19 +183,24 @@ def get_all_ips_traffic_status():
         return ip_traffic_status
 
 
-def get_traffic_stats_for_ip(ip_address):
+def get_traffic_stats_for_ip(ip_address, hours=100):
     """
-    Retrieve traffic statistics for a specific IP address for the last 100 hours,
+    Retrieve traffic statistics for a specific IP address for the requested hours,
     including alert counts. Returns data for all hour intervals, even when no data exists.
 
     Args:
         ip_address (str): The IP address to filter data by.
+        hours (int): Number of hourly intervals, including the current hour.
 
     Returns:
         list: A list of dictionaries containing traffic statistics for all hour intervals
-              in the last 100 hours. Empty intervals will have null values.
+              in the requested window. Empty intervals will have null values.
     """
+    if hours < 1:
+        raise ValueError("hours must be at least 1")
     logger = logging.getLogger(__name__)
+    end_time = datetime.now().replace(minute=0, second=0, microsecond=0)
+    start_time = end_time - timedelta(hours=hours - 1)
     try:
         # Connect to the trafficstats database
         conn_traffic = connect_to_db("trafficstats")
@@ -205,19 +210,23 @@ def get_traffic_stats_for_ip(ip_address):
 
         cursor_traffic = conn_traffic.cursor()
 
-        # Query to retrieve traffic data for the specified IP address within last 100 hours
+        # Traffic timestamps are local clock-hour keys, not UTC timestamps.
         traffic_query = """
             SELECT ip_address, timestamp, total_packets, total_bytes
             FROM trafficstats
             WHERE ip_address = ?
-            AND datetime(substr(timestamp, 1, 10) || ' ' || substr(timestamp, 12) || ':00:00') >= datetime('now', '-100 hours')
+            AND timestamp >= ? AND timestamp <= ?
             ORDER BY timestamp DESC
         """
 
         traffic_rows, traffic_query_time = run_timed_query(
             cursor_traffic,
             traffic_query,
-            (ip_address,),
+            (
+                ip_address,
+                start_time.strftime("%Y-%m-%d:%H"),
+                end_time.strftime("%Y-%m-%d:%H"),
+            ),
             description="get_traffic_stats_for_ip_get_traffic_stats",
         )
         disconnect_from_db(conn_traffic)
@@ -236,7 +245,7 @@ def get_traffic_stats_for_ip(ip_address):
             FROM
                 alerts
             WHERE
-                datetime(last_seen) >= datetime('now', '-100 hours') AND ip_address = ?
+                last_seen >= ? AND last_seen < ? AND ip_address = ?
             GROUP BY
                 hour
             ORDER BY
@@ -246,7 +255,11 @@ def get_traffic_stats_for_ip(ip_address):
         alert_rows, alerts_query_time = run_timed_query(
             cursor_alerts,
             alerts_query,
-            (ip_address,),
+            (
+                start_time.strftime("%Y-%m-%d %H:%M:%S"),
+                (end_time + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S"),
+                ip_address,
+            ),
             description="get_traffic_stats_for_ip_get_alert_counts",
         )
         disconnect_from_db(conn_alerts)
@@ -259,10 +272,6 @@ def get_traffic_stats_for_ip(ip_address):
 
         # Create a mapping of timestamps to alert counts
         alert_counts = {row[0]: row[1] for row in alert_rows}
-
-        # Generate timestamps for the last 100 hours
-        end_time = datetime.now()
-        start_time = end_time - timedelta(hours=99)  # 100 hours including current hour
 
         # Format the results as a list of dictionaries for all hour intervals
         traffic_stats = []

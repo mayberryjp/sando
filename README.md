@@ -733,7 +733,7 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `NewHostsDetection` | `1` | Detect new hosts on the network. |
 | `LocalFlowsDetection` | `0` | Detect local traffic, grouping TCP/UDP alerts by client, server, protocol, and service port. |
 | `RouterFlowsDetection` | `0` | Detect flows involving configured router IPs. |
-| `ForeignFlowsDetection` | `0` | Detect non-local or foreign flows. |
+| `ForeignFlowsDetection` | `0` | Detect flows between non-local hosts, grouping TCP/UDP alerts by client, server, protocol, and service port. |
 | `NewOutboundDetection` | `0` | Detect local clients connecting to non-local servers. |
 | `NewInboundDetection` | `0` | Detect non-local clients connecting to local servers. |
 | `GeolocationFlowsDetection` | `0` | Detect flows involving banned countries. |
@@ -768,17 +768,19 @@ Ignore-listed flows and configured multicast/link-local exclusions still apply.
 Other flow detectors continue to honor broadcast suppression.
 
 `LocalFlowsDetection` requires both endpoints inside `LocalNetworks` and excludes
-configured router endpoints. For TCP/UDP alerts, the higher-port endpoint is the
-presumed client/source and the lower-port endpoint is the server/destination.
+configured router endpoints. `ForeignFlowsDetection` requires both endpoints
+outside `LocalNetworks`. For both detections, TCP/UDP alerts use the higher-port
+endpoint as the presumed client/source and the lower-port endpoint as the
+server/destination.
 Reply-direction alert flows are swapped accordingly, and temporary client ports
 are omitted from the alert ID so replies and reconnects update one service alert.
 This is a heuristic, not connection tracking. Equal ports retain the reported
 direction; other protocols retain their existing direction and alert identity.
 Stored network flows and other detectors are unchanged.
 
-Existing local-flow alerts are not deleted or merged, so a service may create
-one new grouped alert after deployment. Level `2` notifies on its first insertion;
-level `3` continues to notify on subsequent updates.
+Existing local- and foreign-flow alerts are not deleted or merged, so a service
+may create one new grouped alert after deployment. Level `2` notifies on its first
+insertion; level `3` continues to notify on subsequent updates.
 
 `NewOutboundDetection` requires a source inside `LocalNetworks` and a destination
 outside all configured local networks. Traffic between local hosts is excluded,
@@ -827,7 +829,7 @@ and can be removed manually through the allowlist UI or API.
 | `MaxUniqueDestinations` | `30` | Threshold for many-destination detection. |
 | `MaxPortsPerDestination` | `15` | Threshold for port-scan detection. |
 | `HighRiskPorts` | `135,137,138,139,445,25,587,22,23,3389` | Ports treated as high risk. |
-| `BandwidthAnomalyMuliplierThreshold` | `10` | Bandwidth anomaly multiplier threshold. |
+| `BandwidthAnomalyMuliplierThreshold` | `2` | Multiplier of P99 hourly bytes for bandwidth anomalies. |
 | `MaxPackets` | `30000` | Packet threshold for high-bandwidth detection. |
 | `MaxBytes` | `30000000` | Byte threshold for high-bandwidth detection. |
 | `TrafficStatsPurgeIntervalDays` | `31` | Age in days before traffic stats are purged. |
@@ -838,6 +840,16 @@ destinations inside these IPv4/IPv6 ranges, even when a broader reputation
 entry matches or the reputation data was already loaded. Invalid entries are
 logged and ignored; other destinations are still checked. This does not
 reclassify the networks as local or suppress other detection types.
+
+Bandwidth anomalies compare the current clock hour's accumulated bytes against
+`BandwidthAnomalyMuliplierThreshold × P99(previous 100 completed hours)`.
+P99 uses linear interpolation (inclusive percentile); the current hour is
+excluded from the baseline. All 100 historical hours must have traffic statistics;
+missing hours are not assumed to be zero. There is no absolute volume floor.
+The multiplier defaults to `2` for new configurations. Existing configured values
+are preserved; set `BandwidthAnomalyMuliplierThreshold` to `2` to adopt the
+recommended multiplier on an existing installation. Alert grouping, repeated
+sighting counts, and notification levels are unchanged.
 
 The backend also removes `dbperformance` records older than 180 days at startup.
 

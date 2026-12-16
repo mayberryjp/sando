@@ -76,7 +76,9 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
     # DHCP replies must survive broadcast suppression, but not the other exclusions.
     dhcp_rows = filtered_rows
     if enabled("RemoveBroadcastFlows"):
-        filtered_rows = [row for row in filtered_rows if "Broadcast" not in str(row[11])]
+        filtered_rows = [
+            row for row in filtered_rows if "Broadcast" not in str(row[11])
+        ]
 
     stages = (
         ("NewOutboundDetection", detect_new_outbound_connections),

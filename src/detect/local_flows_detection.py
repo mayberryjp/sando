@@ -3,7 +3,7 @@ import logging
 from src.database.configuration import get_local_network_cidrs, get_routers
 from src.notifications.core import handle_alert
 from src.utils.locallogging import log_info
-from src.utils.network import is_ip_in_range
+from src.utils.network import is_ip_in_range, normalize_flow_direction
 
 
 def local_flows_detection(rows, config_dict):
@@ -53,13 +53,9 @@ def local_flows_detection(rows, config_dict):
             is_dst_local = True
 
         if is_src_local and is_dst_local:
-            alert_flow = row
+            alert_flow = normalize_flow_direction(row)
+            src_ip, dst_ip, src_port, dst_port = alert_flow[:4]
             if protocol in (6, 17):
-                if src_port < dst_port:
-                    src_ip, dst_ip = dst_ip, src_ip
-                    src_port, dst_port = dst_port, src_port
-                    # Preserve exporter direction for storage and later detectors.
-                    alert_flow = [src_ip, dst_ip, src_port, dst_port, *row[4:]]
                 alert_id = (
                     f"{src_ip}_{dst_ip}_{protocol}_{dst_port}_LocalFlowsDetection"
                 )

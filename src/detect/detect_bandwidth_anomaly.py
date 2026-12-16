@@ -1,5 +1,7 @@
 # Bandwidth anomaly detection for localhosts
 import logging
+from datetime import datetime, timedelta
+from statistics import quantiles
 
 from src.database.localhosts import get_localhosts_all
 from src.database.trafficstats import (
@@ -12,9 +14,8 @@ from src.utils.locallogging import log_info
 
 def detect_bandwidth_anomaly(config_dict):
     """
-    For each known localhost, get the last 100 hours of traffic stats.
-    Calculate the average total_bytes for the oldest 99 hours, then compare the current hour to this average.
-    If the current hour exceeds the average, trigger an alert.
+    Compare current-hour bytes against a multiplier of P99 for the previous
+    100 completed hours. Require a full baseline and apply no volume floor.
     """
     logger = logging.getLogger(__name__)
     log_info(logger, "[INFO] Starting bandwidth anomaly detection for all localhosts.")
@@ -37,43 +38,43 @@ def detect_bandwidth_anomaly(config_dict):
         if not ip_traffic_status.get(ip, False):
             continue
 
-        # Get last 100 hours of traffic stats for this IP
-        stats = get_traffic_stats_for_ip(ip)
-        if not stats or len(stats) < 2:
-            continue  # Not enough data
-
-        # Sort stats by timestamp ascending (oldest first)
-        stats_sorted = sorted(stats, key=lambda x: x["timestamp"])
-        # Only consider stats with valid total_bytes
-        valid_stats = [s for s in stats_sorted if s["total_bytes"] is not None]
-        if len(valid_stats) < 2:
+        stats = get_traffic_stats_for_ip(ip, hours=101)
+        current_time = datetime.now().replace(minute=0, second=0, microsecond=0)
+        current_timestamp = current_time.strftime("%Y-%m-%d:%H")
+        start_timestamp = (current_time - timedelta(hours=100)).strftime("%Y-%m-%d:%H")
+        current_hour = next(
+            (s for s in stats if s["timestamp"] == current_timestamp), None
+        )
+        if current_hour is None or current_hour["total_bytes"] is None:
             continue
 
-        # Oldest 99 hours (excluding the most recent hour)
-        if len(valid_stats) < 100:
-            # Not enough data for a full 99-hour average, skip
+        historical_bytes = [
+            s["total_bytes"]
+            for s in stats
+            if start_timestamp <= s["timestamp"] < current_timestamp
+            and s["total_bytes"] is not None
+        ]
+        if len(historical_bytes) != 100:
             continue
-        oldest_99 = valid_stats[:-1]
-        current_hour = valid_stats[-1]
 
-        avg_bytes = sum(s["total_bytes"] for s in oldest_99) / len(oldest_99)
+        p99_bytes = quantiles(historical_bytes, n=100, method="inclusive")[98]
         current_bytes = current_hour["total_bytes"]
-        multiplier = float(config_dict.get("BandwidthAnomalyMuliplierThreshold", 10))
-        threshold = avg_bytes * multiplier
+        multiplier = float(config_dict.get("BandwidthAnomalyMuliplierThreshold", 2))
+        threshold = p99_bytes * multiplier
 
-        if current_bytes is not None and current_bytes > threshold:
+        if current_bytes > threshold:
             alert_id = f"{ip}_BandwidthAnomaly_{current_hour['timestamp']}"
             message = (
                 f"Bandwidth Anomaly Detected:\n"
                 f"IP Address: {ip}\n"
                 f"Current Hour Bytes: {current_bytes}\n"
-                f"Threshold ({multiplier}x Avg): {threshold:.2f}\n"
-                f"Average Previous 99 Hours: {avg_bytes:.2f}\n"
+                f"Threshold ({multiplier}x P99): {threshold:.2f}\n"
+                f"P99 Previous 100 Completed Hours: {p99_bytes:.2f}\n"
                 f"Timestamp: {current_hour['timestamp']}"
             )
             log_info(
                 logger,
-                f"[INFO] Bandwidth anomaly detected for {ip}: Current={current_bytes}, Threshold={threshold:.2f}, Avg99={avg_bytes:.2f}",
+                f"[INFO] Bandwidth anomaly detected for {ip}: Current={current_bytes}, Threshold={threshold:.2f}, P99={p99_bytes:.2f}",
             )
             handle_alert(
                 config_dict,
