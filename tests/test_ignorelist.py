@@ -197,6 +197,61 @@ class IgnorelistDirectionTests(unittest.TestCase):
                         ],
                     )
 
+    def test_exposed_server_action_clears_matching_alerts_when_rule_already_exists(self):
+        flows = [
+            ("203.0.113.1", "10.4.20.13", 51000, 5555, 6),
+            ("203.0.113.2", "10.4.20.13", 52000, 5555, 6),
+            ("10.4.20.13", "203.0.113.3", 5555, 53000, 6),
+            ("203.0.113.2", "10.4.20.14", 52000, 5555, 6),
+            ("203.0.113.2", "10.4.20.13", 52000, 5556, 6),
+            ("203.0.113.2", "10.4.20.13", 52000, 5555, 17),
+            ("10.4.20.13", "203.0.113.2", 52000, 5555, 6),
+        ]
+        with patch(
+            "src.database.configuration.get_config_settings",
+            return_value={"LocalNetworks": '[{"cidr": "10.4.0.0/16"}]'},
+        ):
+            for attempt in range(2):
+                with self.subTest(existing_rule=bool(attempt)):
+                    self.conn.execute("DELETE FROM alerts")
+                    self.conn.execute("DELETE FROM allflows")
+                    self.conn.executemany(
+                        "INSERT INTO alerts (id, ip_address, flow) VALUES (?, ?, ?)",
+                        [
+                            (str(index), flow[0], json.dumps(flow))
+                            for index, flow in enumerate(flows)
+                        ],
+                    )
+                    self.conn.executemany(
+                        "INSERT INTO allflows "
+                        "(src_ip, dst_ip, src_port, dst_port, protocol) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        flows,
+                    )
+                    self.conn.commit()
+                    self.assertTrue(
+                        insert_ignorelist_entry(
+                            "LocalServerExposed",
+                            flows[0][0],
+                            flows[0][1],
+                            flows[0][3],
+                            flows[0][4],
+                            src_port=flows[0][2],
+                        )
+                    )
+                    self.assertEqual(len(get_ignorelist()), 1)
+                    self.assertEqual(
+                        {row[0] for row in self.conn.execute("SELECT id FROM alerts")},
+                        {"3", "4", "5", "6"},
+                    )
+                    self.assertEqual(
+                        self.conn.execute(
+                            "SELECT COUNT(*) FROM allflows WHERE tags IS NOT NULL "
+                            "AND tags != ''"
+                        ).fetchone()[0],
+                        3,
+                    )
+
     def test_reverse_initiation_reaches_outbound_detection_but_allowed_flow_does_not(
         self,
     ):

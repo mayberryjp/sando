@@ -93,6 +93,11 @@ selected flow has the local server as its source, the backend uses that flow's
 flow, it keeps `dst_ip` and `dst_port`. Both orientations must store source
 `"*"` so other clients can access the same service; replies also match.
 
+Adding or reapplying an existing rule retags matching stored flows and clears
+all matching alerts, including other clients covered by the source wildcard.
+Alerts for other server IPs, service ports, or protocols remain unchanged.
+Refresh the alert list after a successful allow action.
+
 Existing exposed-server rules with a specific stored source IP are not
 automatically rewritten. Delete and recreate those rules using this action.
 

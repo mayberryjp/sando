@@ -431,20 +431,18 @@ def insert_ignorelist_entry(
                 logger,
                 f"[INFO] Ignorelist entry already exists with ID: {ignorelist_id}",
             )
-            return True
+        else:
+            cursor.execute(
+                """
+                INSERT INTO ignorelist (
+                    ignorelist_id, ignorelist_src_ip, ignorelist_dst_ip, ignorelist_dst_port,
+                    ignorelist_protocol, ignorelist_enabled, ignorelist_added, ignorelist_insert_date
+                ) VALUES (?, ?, ?, ?, ?, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
+            """,
+                (ignorelist_id, src_ip, dst_ip, dst_port, protocol),
+            )
 
-        # Insert the new ignorelist entry
-        cursor.execute(
-            """
-            INSERT INTO ignorelist (
-                ignorelist_id, ignorelist_src_ip, ignorelist_dst_ip, ignorelist_dst_port,
-                ignorelist_protocol, ignorelist_enabled, ignorelist_added, ignorelist_insert_date
-            ) VALUES (?, ?, ?, ?, ?, 1, datetime('now', 'localtime'), datetime('now', 'localtime'))
-        """,
-            (ignorelist_id, src_ip, dst_ip, dst_port, protocol),
-        )
-
-        conn.commit()
+            conn.commit()
 
         try:
             log_info(
@@ -475,7 +473,7 @@ def insert_ignorelist_entry(
 
         log_info(
             logger,
-            f"[INFO] Successfully inserted new ignorelist entry with ID: {ignorelist_id}",
+            f"[INFO] Successfully applied ignorelist entry with ID: {ignorelist_id}",
         )
         return True
 

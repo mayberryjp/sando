@@ -281,7 +281,9 @@ class DeadConnectionDetectionTests(unittest.TestCase):
         detect_dead_connections(self.config)
 
         self.assertEqual(rows, [])
-        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0)
+        self.assertEqual(
+            self.conn.execute("SELECT COUNT(*) FROM alerts").fetchone()[0], 0
+        )
         for provider in self.providers:
             provider.assert_not_called()
 
