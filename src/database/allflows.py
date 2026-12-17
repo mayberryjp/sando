@@ -138,8 +138,7 @@ def update_tag_to_allflows(
                 dst_port,
                 protocol,
                 (
-                    datetime.now()
-                    - timedelta(days=CONST_DEAD_CONNECTION_LOOKBACK_DAYS)
+                    datetime.now() - timedelta(days=CONST_DEAD_CONNECTION_LOOKBACK_DAYS)
                 ).strftime("%Y-%m-%d %H:%M:%S"),
                 tag,
             ),
@@ -336,8 +335,7 @@ def get_dead_connections_from_database(local_networks):
             query,
             params=(
                 (
-                    datetime.now()
-                    - timedelta(days=CONST_DEAD_CONNECTION_LOOKBACK_DAYS)
+                    datetime.now() - timedelta(days=CONST_DEAD_CONNECTION_LOOKBACK_DAYS)
                 ).strftime("%Y-%m-%d %H:%M:%S"),
             ),
             description="get_dead_connections_from_database",

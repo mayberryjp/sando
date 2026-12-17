@@ -64,7 +64,9 @@ class DeadConnectionDetectionTests(unittest.TestCase):
         )
         self.conn.commit()
 
-    def test_seven_day_window_includes_boundary_and_excludes_old_or_unknown_activity(self):
+    def test_seven_day_window_includes_boundary_and_excludes_old_or_unknown_activity(
+        self,
+    ):
         for incoming in (False, True):
             for last_seen, expected_count in (
                 ("2026-12-10 11:59:59", 0),
@@ -78,9 +80,7 @@ class DeadConnectionDetectionTests(unittest.TestCase):
                     if incoming:
                         flow = (flow[1], flow[0], flow[3], flow[2])
                     self.insert_flow(*flow)
-                    self.conn.execute(
-                        "UPDATE allflows SET last_seen = ?", (last_seen,)
-                    )
+                    self.conn.execute("UPDATE allflows SET last_seen = ?", (last_seen,))
 
                     with patch("src.database.allflows.datetime") as clock:
                         clock.now.return_value = datetime(2026, 12, 17, 12)
@@ -129,13 +129,15 @@ class DeadConnectionDetectionTests(unittest.TestCase):
                     get_dead_connections_from_database({"192.0.2.0/24"}), []
                 )
 
-    def test_index_migration_preserves_flows_is_repeatable_and_supports_range_search(self):
+    def test_index_migration_preserves_flows_is_repeatable_and_supports_range_search(
+        self,
+    ):
         self.insert_flow("192.0.2.10", "198.51.100.20", 50000, 443)
         before = self.conn.execute("SELECT * FROM allflows").fetchall()
         self.conn.execute("DROP INDEX IF EXISTS idx_allflows_last_seen")
-        with patch(
-            "src.database.common.connect_to_db", return_value=self.conn
-        ), patch("src.database.common.disconnect_from_db"):
+        with patch("src.database.common.connect_to_db", return_value=self.conn), patch(
+            "src.database.common.disconnect_from_db"
+        ):
             self.assertTrue(common.update_database_schema("23", "24"))
             self.assertTrue(common.update_database_schema("23", "24"))
         self.assertEqual(self.conn.execute("SELECT * FROM allflows").fetchall(), before)
@@ -162,16 +164,14 @@ class DeadConnectionDetectionTests(unittest.TestCase):
         )
 
     def test_index_migration_failure_is_reported_to_schema_updater(self):
-        with patch(
-            "src.database.common.connect_to_db", return_value=None
-        ), patch("src.database.common.log_error") as error:
-            self.assertFalse(common.update_database_schema("23", "24"))
-            error.assert_called()
-        with patch(
-            "src.database.common.connect_to_db", return_value=self.conn
-        ), patch("src.database.common.disconnect_from_db"), patch(
+        with patch("src.database.common.connect_to_db", return_value=None), patch(
             "src.database.common.log_error"
         ) as error:
+            self.assertFalse(common.update_database_schema("23", "24"))
+            error.assert_called()
+        with patch("src.database.common.connect_to_db", return_value=self.conn), patch(
+            "src.database.common.disconnect_from_db"
+        ), patch("src.database.common.log_error") as error:
             self.conn.execute("DROP TABLE allflows")
             self.assertFalse(common.update_database_schema("23", "24"))
             error.assert_called()
