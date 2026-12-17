@@ -46,6 +46,15 @@ def detect_unauthorized_ntp(rows, config_dict):
 
         # Check if either IP is not in the approved NTP servers list
         if dst_ip not in approved_ntp_servers:
+            # Equal-port NTP records (123 -> 123) carry no port ordering to
+            # tell a request from a reply. A record from an approved server to
+            # a local client is the server's reply, not a client request.
+            if (
+                src_port == dst_port
+                and src_ip in approved_ntp_servers
+                and is_ip_in_range(dst_ip, LOCAL_NETWORKS)
+            ):
+                continue
             if is_ip_in_range(src_ip, LOCAL_NETWORKS):
                 # Create a unique identifier for this alert
                 alert_id = f"{src_ip}_{dst_ip}__UnauthorizedNTP"
