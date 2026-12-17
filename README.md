@@ -753,7 +753,7 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `IncorrectAuthoritativeDnsDetection` | `0` | Detect incorrect authoritative DNS behavior. |
 | `BypassLocalNtpDetection` | `0` | Detect clients bypassing approved local NTP servers. |
 | `IncorrectNtpStratrumDetection` | `0` | Detect incorrect NTP stratum behavior. |
-| `DeadConnectionDetection` | `0` | Detect unanswered TCP flows from local sources; alert details show the destination service port. |
+| `DeadConnectionDetection` | `0` | Detect unanswered TCP flows last seen within seven days, normalized to a local source; alert details show the destination service port. |
 | `ReputationListDetection` | `0` | Detect traffic to reputation-list networks. |
 | `VpnTrafficDetection` | `0` | Detect VPN traffic. |
 | `HighRiskPortDetection` | `0` | Detect traffic involving high-risk ports. |
@@ -765,6 +765,18 @@ Configuration is stored in the `configuration` SQLite table and can be changed f
 | `AlertOnCustomTags` | `0` | Alert on flows matching configured custom tags. |
 
 Note: the current backend configuration key is spelled `IncorrectNtpStratrumDetection`.
+
+`DeadConnectionDetection` only aggregates and tags eligible flow records whose
+`last_seen` is within the past seven days, using the backend's local time.
+Older records and records without `last_seen` do not contribute to candidate
+groups. Packet and byte counters are lifetime totals for the selected records,
+not seven-day traffic totals. Reverse-flow lookups still use all retained
+history: a reply to any selected member excludes the entire normalized group.
+Schema version 24 adds an index on `allflows(last_seen)` for this activity window.
+The upgrade preserves existing flows and creates the index automatically at
+collector startup. Initial index creation on large databases can take time and
+temporarily contend with writers; allow the upgrade to finish before expecting
+normal processing throughput.
 
 `NewHostsDetection` checks each flow endpoint separately. IPv4 subnet-directed
 broadcasts and `255.255.255.255` are not registered as devices and do not generate

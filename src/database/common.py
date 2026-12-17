@@ -241,6 +241,10 @@ def update_database_schema(current_version, target_version):
             if not migrate_configurations_schema22_to_schema23():
                 return False
 
+        if current_version_int < 24 <= int(target_version):
+            if not migrate_configurations_schema23_to_schema24():
+                return False
+
         # Removed migration for firewall_interface_name column in localhosts table
 
         return True
@@ -701,6 +705,27 @@ def migrate_configurations_schema22_to_schema23():
         return True
     except sqlite3.Error as e:
         log_error(logger, f"[ERROR] Failed to add 'docker_host' column: {e}")
+        return False
+    finally:
+        disconnect_from_db(conn)
+
+
+def migrate_configurations_schema23_to_schema24():
+    """Index flow activity timestamps for bounded dead-connection detection."""
+    logger = logging.getLogger(__name__)
+    conn = connect_to_db("allflows")
+    if conn is None:
+        log_error(logger, "[ERROR] Failed to connect to ALLFLOWS_DB")
+        return False
+    try:
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_allflows_last_seen ON allflows(last_seen)"
+        )
+        conn.commit()
+        log_info(logger, "[INFO] Flow last-seen index migration completed")
+        return True
+    except sqlite3.Error as e:
+        log_error(logger, f"[ERROR] Failed to create flow last-seen index: {e}")
         return False
     finally:
         disconnect_from_db(conn)

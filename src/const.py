@@ -16,6 +16,7 @@ CONST_LOCALHOSTS_DB = "/database/localhosts.db"
 CONST_ACTIONS_DB = "/database/actions.db"
 CONST_ALERTS_DB = "/database/alerts.db"
 CONST_ALLFLOWS_DB = "/database/allflows.db"
+CONST_DEAD_CONNECTION_LOOKBACK_DAYS = 7
 CONST_CUSTOMTAGS_DB = "/database/customtags.db"
 CONST_DNSQUERIES_DB = "/database/dnsqueries.db"
 CONST_DHCPLOGS_DB = "/database/dhcplogs.db"
@@ -63,7 +64,7 @@ CONST_TEST_SOURCE_DB = ["/database/test_source_1.db"]
 CONST_SITE = "TESTPPE"
 CONST_LINK_LOCAL_RANGE = ["169.254.0.0/16", "fe80::/10"]
 CONST_REINITIALIZE_DB = 0
-CONST_DATABASE_SCHEMA_VERSION = 23
+CONST_DATABASE_SCHEMA_VERSION = 24
 CONST_CREATE_DBPERFORMANCE_SQL = """
             CREATE TABLE IF NOT EXISTS dbperformance (
                 id INTEGER PRIMARY KEY,
@@ -222,6 +223,8 @@ CONST_CREATE_ALLFLOWS_SQL = """
     CREATE INDEX IF NOT EXISTS idx_allflows_dst_ip_tags ON allflows(dst_ip);
 
     CREATE INDEX IF NOT EXISTS idx_allflows_flow_dates ON allflows(flow_start, last_seen);
+
+    CREATE INDEX IF NOT EXISTS idx_allflows_last_seen ON allflows(last_seen);
     """
 
 CONST_CREATE_ALERTS_SQL = """

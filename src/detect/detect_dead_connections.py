@@ -12,8 +12,10 @@ from src.utils.locallogging import log_error, log_info
 def detect_dead_connections(config_dict):
     """
     Detect normalized local-source TCP groups with more than two recorded
-    packets and no reverse packets on any member. Source ports must exceed
-    destination ports after normalization but are not part of the grouping.
+    packets and no reverse packets on any member. Candidates must have been
+    seen within seven days; reverse lookups cover all retained history. Source
+    ports must exceed destination ports after normalization but are not part
+    of the grouping.
 
     Args:
         config_dict: Dictionary containing configuration settings

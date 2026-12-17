@@ -1,9 +1,11 @@
 import json
 import sqlite3
 import unittest
+from datetime import datetime
 from unittest.mock import patch
 
 from src.const import CONST_CREATE_ALERTS_SQL, CONST_CREATE_ALLFLOWS_SQL
+from src.database import common
 from src.database.allflows import get_dead_connections_from_database
 from src.database.configuration import get_local_network_cidrs
 from src.detect.detect_dead_connections import detect_dead_connections
@@ -47,14 +49,132 @@ class DeadConnectionDetectionTests(unittest.TestCase):
             self.providers.append(patcher.start())
             self.addCleanup(patcher.stop)
 
-    def insert_flow(self, src, dst, src_port, dst_port):
+    def insert_flow(self, src, dst, src_port, dst_port, last_seen=None):
         self.conn.execute(
             "INSERT INTO allflows "
-            "(src_ip, dst_ip, src_port, dst_port, protocol, packets, bytes, times_seen, tags) "
-            "VALUES (?, ?, ?, ?, 6, 3, 300, 2, 'ExistingTag;')",
-            (src, dst, src_port, dst_port),
+            "(src_ip, dst_ip, src_port, dst_port, protocol, packets, bytes, times_seen, tags, last_seen) "
+            "VALUES (?, ?, ?, ?, 6, 3, 300, 2, 'ExistingTag;', ?)",
+            (
+                src,
+                dst,
+                src_port,
+                dst_port,
+                last_seen or datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            ),
         )
         self.conn.commit()
+
+    def test_seven_day_window_includes_boundary_and_excludes_old_or_unknown_activity(self):
+        for incoming in (False, True):
+            for last_seen, expected_count in (
+                ("2026-12-10 11:59:59", 0),
+                ("2026-12-10 12:00:00", 1),
+                ("2026-12-17 11:00:00", 1),
+                (None, 0),
+            ):
+                with self.subTest(incoming=incoming, last_seen=last_seen):
+                    self.conn.execute("DELETE FROM allflows")
+                    flow = ("192.0.2.10", "198.51.100.20", 50000, 443)
+                    if incoming:
+                        flow = (flow[1], flow[0], flow[3], flow[2])
+                    self.insert_flow(*flow)
+                    self.conn.execute(
+                        "UPDATE allflows SET last_seen = ?", (last_seen,)
+                    )
+
+                    with patch("src.database.allflows.datetime") as clock:
+                        clock.now.return_value = datetime(2026, 12, 17, 12)
+                        rows = get_dead_connections_from_database({"192.0.2.0/24"})
+
+                    self.assertEqual(len(rows), expected_count)
+                    if rows:
+                        self.assertEqual(rows[0][5:7], (3, 300))
+
+    def test_old_members_do_not_contribute_packets_or_receive_detection_tags(self):
+        local, peer = "192.0.2.10", "198.51.100.20"
+        self.insert_flow(local, peer, 50000, 443, "2000-01-01 00:00:00")
+        self.insert_flow(peer, local, 443, 50001, "2000-01-01 00:00:00")
+        self.insert_flow(local, peer, 50002, 443)
+        self.conn.execute("UPDATE allflows SET packets = 2 WHERE src_port = 50002")
+        self.assertEqual(get_dead_connections_from_database({"192.0.2.0/24"}), [])
+        self.conn.execute("UPDATE allflows SET packets = 3 WHERE src_port = 50002")
+
+        detect_dead_connections(self.config)
+
+        flow = self.conn.execute("SELECT flow FROM alerts").fetchone()[0]
+        self.assertEqual(json.loads(flow)[5:7], [3, 300])
+        self.assertEqual(
+            self.conn.execute(
+                "SELECT src_port, tags FROM allflows ORDER BY src_port"
+            ).fetchall(),
+            [
+                (443, "ExistingTag;"),
+                (50000, "ExistingTag;"),
+                (50002, "ExistingTag;DeadConnectionDetection;"),
+            ],
+        )
+
+    def test_old_reverse_traffic_still_excludes_recent_candidates(self):
+        for incoming in (False, True):
+            with self.subTest(incoming=incoming):
+                self.conn.execute("DELETE FROM allflows")
+                flow = ("192.0.2.10", "198.51.100.20", 50000, 443)
+                if incoming:
+                    flow = (flow[1], flow[0], flow[3], flow[2])
+                self.insert_flow(*flow)
+                self.insert_flow(
+                    flow[1], flow[0], flow[3], flow[2], "2000-01-01 00:00:00"
+                )
+                self.assertEqual(
+                    get_dead_connections_from_database({"192.0.2.0/24"}), []
+                )
+
+    def test_index_migration_preserves_flows_is_repeatable_and_supports_range_search(self):
+        self.insert_flow("192.0.2.10", "198.51.100.20", 50000, 443)
+        before = self.conn.execute("SELECT * FROM allflows").fetchall()
+        self.conn.execute("DROP INDEX IF EXISTS idx_allflows_last_seen")
+        with patch(
+            "src.database.common.connect_to_db", return_value=self.conn
+        ), patch("src.database.common.disconnect_from_db"):
+            self.assertTrue(common.update_database_schema("23", "24"))
+            self.assertTrue(common.update_database_schema("23", "24"))
+        self.assertEqual(self.conn.execute("SELECT * FROM allflows").fetchall(), before)
+
+        from src.database.core import run_timed_query
+
+        with patch(
+            "src.database.allflows.run_timed_query", wraps=run_timed_query
+        ) as timed_query:
+            self.assertEqual(
+                len(get_dead_connections_from_database({"192.0.2.0/24"})), 1
+            )
+        args, kwargs = timed_query.call_args
+        plan = self.conn.execute(
+            "EXPLAIN QUERY PLAN " + args[1], kwargs["params"]
+        ).fetchall()
+        self.assertTrue(
+            any(
+                "SEARCH a1 USING INDEX idx_allflows_last_seen" in row[3]
+                and "last_seen>?" in row[3]
+                for row in plan
+            ),
+            plan,
+        )
+
+    def test_index_migration_failure_is_reported_to_schema_updater(self):
+        with patch(
+            "src.database.common.connect_to_db", return_value=None
+        ), patch("src.database.common.log_error") as error:
+            self.assertFalse(common.update_database_schema("23", "24"))
+            error.assert_called()
+        with patch(
+            "src.database.common.connect_to_db", return_value=self.conn
+        ), patch("src.database.common.disconnect_from_db"), patch(
+            "src.database.common.log_error"
+        ) as error:
+            self.conn.execute("DROP TABLE allflows")
+            self.assertFalse(common.update_database_schema("23", "24"))
+            error.assert_called()
 
     def test_details_protocol_and_tagging_use_the_destination_service(self):
         for src, dst, src_port, dst_port in (

@@ -1,8 +1,9 @@
 import logging
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import lru_cache
 
+from src.const import CONST_DEAD_CONNECTION_LOOKBACK_DAYS
 from src.database.core import connect_to_db, disconnect_from_db, run_timed_query
 from src.utils.ignorelist import build_ignorelist_flow_filter
 from src.utils.locallogging import log_error, log_info
@@ -83,7 +84,8 @@ def update_tag_to_allflows(
     table_name, tag, src_ip, dst_ip, dst_port, protocol, local_networks
 ):
     """
-    Tag eligible stored members of a normalized local-source four-tuple.
+    Tag eligible members of a normalized local-source four-tuple last seen
+    within the dead-connection lookback window.
 
     Args:
         table_name (str): The table name.
@@ -118,6 +120,7 @@ def update_tag_to_allflows(
             )
             AND protocol = ?
             AND packets > 0
+            AND last_seen >= ?
             AND tags NOT LIKE '%DeadConnectionDetection%'
             AND tags NOT LIKE '%Broadcast;%'
             AND tags NOT LIKE '%Multicast;%'
@@ -134,6 +137,10 @@ def update_tag_to_allflows(
                 src_ip,
                 dst_port,
                 protocol,
+                (
+                    datetime.now()
+                    - timedelta(days=CONST_DEAD_CONNECTION_LOOKBACK_DAYS)
+                ).strftime("%Y-%m-%d %H:%M:%S"),
                 tag,
             ),
         )
@@ -220,8 +227,10 @@ def get_dead_connections_from_database(local_networks):
     Identify potential dead connections in the network by finding flows that have
     traffic in one direction but not in the reverse direction. Normalize before
     filtering source port > destination port and grouping by source IP,
-    destination IP, destination port, and protocol. Any matching reverse packets
-    exclude the entire group. Ignore-list tags do not exclude candidates.
+    destination IP, destination port, and protocol. Only candidates last seen
+    within seven days contribute to groups; their counters remain lifetime
+    totals. Matching reverse packets from any retained date exclude the entire
+    group. Ignore-list tags do not exclude candidates.
 
     Args:
         local_networks: Configured local network CIDRs. Results always have a
@@ -277,6 +286,7 @@ def get_dead_connections_from_database(local_networks):
                     AND a2.protocol = a1.protocol
                 WHERE a1.protocol = 6
                     AND a1.packets > 0
+                    AND a1.last_seen >= ?
                     AND (is_local_ip(a1.src_ip) OR is_local_ip(a1.dst_ip))
                     AND a1.tags NOT LIKE '%DeadConnectionDetection%'
                     AND a1.tags NOT LIKE '%Broadcast;%'
@@ -324,6 +334,12 @@ def get_dead_connections_from_database(local_networks):
         raw_rows, _ = run_timed_query(
             cursor,
             query,
+            params=(
+                (
+                    datetime.now()
+                    - timedelta(days=CONST_DEAD_CONNECTION_LOOKBACK_DAYS)
+                ).strftime("%Y-%m-%d %H:%M:%S"),
+            ),
             description="get_dead_connections_from_database",
             fetch_all=True,
         )
