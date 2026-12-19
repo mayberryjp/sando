@@ -59,7 +59,7 @@ def detect_bandwidth_anomaly(config_dict):
 
         p99_bytes = quantiles(historical_bytes, n=100, method="inclusive")[98]
         current_bytes = current_hour["total_bytes"]
-        multiplier = float(config_dict.get("BandwidthAnomalyMuliplierThreshold", 2))
+        multiplier = float(config_dict.get("BandwidthAnomalyMuliplierThreshold", 10))
         threshold = p99_bytes * multiplier
 
         if current_bytes > threshold:

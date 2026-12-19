@@ -868,7 +868,7 @@ and can be removed manually through the allowlist UI or API.
 | `MaxUniqueDestinations` | `30` | Threshold for many-destination detection. |
 | `MaxPortsPerDestination` | `15` | Threshold for port-scan detection. |
 | `HighRiskPorts` | `135,137,138,139,445,25,587,22,23,3389` | Ports treated as high risk. |
-| `BandwidthAnomalyMuliplierThreshold` | `2` | Multiplier of P99 hourly bytes for bandwidth anomalies. |
+| `BandwidthAnomalyMuliplierThreshold` | `10` | Multiplier of P99 hourly bytes for bandwidth anomalies. |
 | `MaxPackets` | `30000` | Packet threshold for high-bandwidth detection. |
 | `MaxBytes` | `30000000` | Byte threshold for high-bandwidth detection. |
 | `TrafficStatsPurgeIntervalDays` | `31` | Age in days before traffic stats are purged. |
@@ -885,8 +885,8 @@ Bandwidth anomalies compare the current clock hour's accumulated bytes against
 P99 uses linear interpolation (inclusive percentile); the current hour is
 excluded from the baseline. All 100 historical hours must have traffic statistics;
 missing hours are not assumed to be zero. There is no absolute volume floor.
-The multiplier defaults to `2` for new configurations. Existing configured values
-are preserved; set `BandwidthAnomalyMuliplierThreshold` to `2` to adopt the
+The multiplier defaults to `10` for new configurations. Existing configured values
+are preserved; set `BandwidthAnomalyMuliplierThreshold` to `10` to adopt the
 recommended multiplier on an existing installation. Alert grouping, repeated
 sighting counts, and notification levels are unchanged.
 

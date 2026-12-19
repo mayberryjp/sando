@@ -45,7 +45,7 @@ class BandwidthAnomalyTests(unittest.TestCase):
         self.get_traffic_stats_for_ip.assert_called_once_with(self.IP, hours=101)
 
     def test_four_normal_bursts_and_exact_threshold_do_not_alert(self):
-        for current in (5_000_000, 10_000_000):
+        for current in (5_000_000, 49_000_000, 50_000_000):
             with self.subTest(current=current):
                 self.get_traffic_stats_for_ip.reset_mock()
                 self.detect([100_000] * 96 + [5_000_000] * 4, current)
@@ -55,7 +55,7 @@ class BandwidthAnomalyTests(unittest.TestCase):
         self.detect([100_000] * 96 + [5_000_000] * 4, 100_000_000)
         args = self.handle_alert.call_args.args
         self.assertIn("P99 Previous 100 Completed Hours: 5000000.00", args[2])
-        self.assertEqual(args[7], "Threshold: 10000000.00")
+        self.assertEqual(args[7], "Threshold: 50000000.00")
         self.assertEqual(args[8], f"{self.IP}_BandwidthAnomaly_2026-12-16:09")
 
     def test_inclusive_interpolation_and_configured_multiplier(self):

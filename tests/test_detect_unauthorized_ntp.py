@@ -32,9 +32,7 @@ class UnauthorizedNtpDetectionTests(unittest.TestCase):
         ]
 
     def detect(self, rows):
-        with patch(
-            "src.detect.detect_unauthorized_ntp.handle_alert"
-        ) as alert:
+        with patch("src.detect.detect_unauthorized_ntp.handle_alert") as alert:
             detect_unauthorized_ntp(rows, self.config)
         return alert
 
