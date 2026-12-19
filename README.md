@@ -47,6 +47,10 @@ Videos:
 ### 🌍 **Geolocation and Reputation**
 - Detect traffic to **banned countries**.
 - Integrate with **reputation lists** to detect malicious IPs.
+- Reputation detection indexes numeric IP ranges separately for IPv4 and IPv6.
+  Binary searches include range boundaries and handle nested networks without
+  scanning or reparsing the whole list for every flow. Local-source detection
+  and `OtherNetworks` destination exclusions remain unchanged.
 - Detect traffic bypassing **local DNS** or **NTP servers**.
 
 ### 📊 **Real-Time Alerts**

@@ -1,5 +1,6 @@
 import ipaddress
 import logging
+from bisect import bisect_left, bisect_right
 
 from src.database.configuration import get_local_network_cidrs, get_other_networks
 from src.notifications.core import handle_alert
@@ -19,28 +20,38 @@ def detect_reputation_flows(rows, config_dict, reputation_data):
     """
     logger = logging.getLogger(__name__)
     log_info(logger, "[INFO] Started detecting reputationlist destinations")
-    # Pre-process reputation data into ranges
-    reputation_ranges = []
+    reputation_ranges = {4: [], 6: []}
     for entry in reputation_data:
         if len(entry) >= 4:  # Ensure entry has at least 4 elements
             network, start_ip, end_ip, netmask = entry[:4]
-            reputation_ranges.append((network, start_ip, end_ip, netmask))
+            version = ipaddress.ip_network(network).version
+            reputation_ranges[version].append((start_ip, end_ip, network))
 
-    # Sort ranges by start_ip for efficient lookup
-    reputation_ranges.sort(key=lambda x: x[0])
+    reputation_index = {}
+    for version, ranges in reputation_ranges.items():
+        ranges.sort()
+        highest_ends = []
+        for _, end_ip, _ in ranges:
+            highest_ends.append(
+                max(end_ip, highest_ends[-1]) if highest_ends else end_ip
+            )
+        reputation_index[version] = (
+            [start for start, _, _ in ranges],
+            highest_ends,
+            ranges,
+        )
 
     def find_match(ip_int, version):
         """Find if an IP is in the reputation list."""
         if not ip_int:
-            return None
+            return (False, None)
 
-        for network, start_ip, end_ip, netmask in reputation_ranges:
-            if ipaddress.ip_network(network).version != version:
-                continue
-            if start_ip <= ip_int <= end_ip:
-                return (True, network)
-            elif start_ip > ip_int:
-                break  # Early exit if we've passed possible matches
+        starts, highest_ends, ranges = reputation_index[version]
+        eligible_count = bisect_right(starts, ip_int)
+        # Prefix maxima keep wider ranges searchable even after nested ranges end.
+        position = bisect_left(highest_ends, ip_int, 0, eligible_count)
+        if position < eligible_count:
+            return (True, ranges[position][2])
 
         return (False, None)
 
@@ -55,7 +66,6 @@ def detect_reputation_flows(rows, config_dict, reputation_data):
     total = len(rows)
     matches = 0
     for index, row in enumerate(rows, 1):
-
         src_ip, dst_ip, src_port, dst_port, protocol, *_ = row
 
         # Convert IPs to integers

@@ -3,6 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
+from src.detect import detect_reputation_flows as reputation_detector
 from src.detect.detect_reputation_flows import detect_reputation_flows
 
 
@@ -116,6 +117,129 @@ class ReputationFlowDetectionTests(unittest.TestCase):
                 )
                 warning.assert_called_once()
                 alert.assert_called_once()
+
+    def test_ranges_are_ordered_numerically_not_by_cidr_text(self):
+        for source, destination, cidrs in (
+            ("10.0.0.10", "192.0.2.77", ("192.0.10.0/24", "192.0.2.0/24")),
+            (
+                "2001:db8:1::10",
+                "2001:db8:2::77",
+                ("2001:db8:10::/48", "2001:db8:2::/48"),
+            ),
+        ):
+            with self.subTest(destination=destination), patch.object(
+                reputation_detector, "handle_alert"
+            ) as alert:
+                data = [entry for cidr in cidrs for entry in self.reputation(cidr)]
+                detect_reputation_flows(
+                    [self.row(source, destination)], self.config, data
+                )
+                alert.assert_called_once()
+                self.assertEqual(alert.call_args.args[6:8], (destination, cidrs[1]))
+
+    def test_nested_ranges_do_not_hide_a_wider_matching_range(self):
+        for source, destination, cidrs in (
+            ("10.0.0.10", "192.0.2.200", ("192.0.2.5/32", "192.0.2.0/24")),
+            (
+                "2001:db8:1::10",
+                "2001:db8:2::ffff",
+                ("2001:db8:2::5/128", "2001:db8:2::/48"),
+            ),
+            ("10.0.0.10", "192.0.2.200", ("192.0.2.0/25", "192.0.2.0/24")),
+        ):
+            with self.subTest(cidrs=cidrs), patch.object(
+                reputation_detector, "handle_alert"
+            ) as alert:
+                data = [entry for cidr in cidrs for entry in self.reputation(cidr)]
+                detect_reputation_flows(
+                    [self.row(source, destination)], self.config, data
+                )
+                alert.assert_called_once()
+                self.assertEqual(alert.call_args.args[7], cidrs[1])
+
+    def test_inclusive_range_boundaries_single_addresses_and_gaps(self):
+        for source, cidrs, destinations, expected in (
+            (
+                "10.0.0.10",
+                ("192.0.2.4/30", "192.0.2.10/32"),
+                (
+                    "192.0.2.3",
+                    "192.0.2.4",
+                    "192.0.2.7",
+                    "192.0.2.8",
+                    "192.0.2.10",
+                    "192.0.2.11",
+                ),
+                ("192.0.2.4", "192.0.2.7", "192.0.2.10"),
+            ),
+            (
+                "2001:db8:1::10",
+                ("2001:db8:2::4/126", "2001:db8:2::a/128"),
+                (
+                    "2001:db8:2::3",
+                    "2001:db8:2::4",
+                    "2001:db8:2::7",
+                    "2001:db8:2::8",
+                    "2001:db8:2::a",
+                    "2001:db8:2::b",
+                ),
+                ("2001:db8:2::4", "2001:db8:2::7", "2001:db8:2::a"),
+            ),
+        ):
+            with self.subTest(source=source), patch.object(
+                reputation_detector, "handle_alert"
+            ) as alert:
+                data = [entry for cidr in cidrs for entry in self.reputation(cidr)]
+                detect_reputation_flows(
+                    [self.row(source, destination) for destination in destinations],
+                    self.config,
+                    data,
+                )
+                self.assertEqual(
+                    tuple(call.args[6] for call in alert.call_args_list), expected
+                )
+
+    def test_address_families_and_inbound_traffic_do_not_match(self):
+        data = self.reputation("192.0.2.5/32") + self.reputation("::c000:206/128")
+        rows = [
+            self.row("2001:db8:1::10", "::c000:205"),
+            self.row("10.0.0.10", "192.0.2.6"),
+            self.row("192.0.2.5", "10.0.0.10"),
+        ]
+        with patch.object(reputation_detector, "handle_alert") as alert:
+            detect_reputation_flows(rows, self.config, data)
+        alert.assert_not_called()
+        with patch.object(reputation_detector, "handle_alert") as alert:
+            detect_reputation_flows(
+                [self.row("10.0.0.10", "192.0.2.5")], self.config, []
+            )
+        alert.assert_not_called()
+
+    def test_large_list_is_not_reparsed_for_every_flow(self):
+        base = int(ipaddress.ip_address("198.18.0.0"))
+        data = [
+            (
+                f"{ipaddress.ip_address(base + offset)}/32",
+                base + offset,
+                base + offset,
+                32,
+            )
+            for offset in range(35000)
+        ]
+        with patch.object(reputation_detector, "handle_alert") as alert, patch.object(
+            reputation_detector.ipaddress, "ip_network", wraps=ipaddress.ip_network
+        ) as parse:
+            detect_reputation_flows(
+                [self.row("10.0.0.10", "203.0.113.1") for _ in range(200)],
+                self.config,
+                data,
+            )
+        alert.assert_not_called()
+        listed_networks = {entry[0] for entry in data}
+        reputation_parse_count = sum(
+            call.args[0] in listed_networks for call in parse.call_args_list
+        )
+        self.assertLessEqual(reputation_parse_count, len(data))
 
 
 if __name__ == "__main__":
