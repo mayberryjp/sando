@@ -46,6 +46,45 @@ def insert_reputation(network, start_ip, end_ip, netmask):
         disconnect_from_db(conn)
 
 
+def replace_reputation(records):
+    """
+    Replace the whole reputation list with the given records in one transaction.
+
+    Args:
+        records: List of (network, start_ip, end_ip, netmask) tuples
+
+    Returns:
+        True if the list was replaced, False otherwise (the old list is kept)
+    """
+    logger = logging.getLogger(__name__)
+    table_name = "reputationlist"
+
+    # Connect to database
+    conn = connect_to_db(table_name)
+    if not conn:
+        return False
+
+    try:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM reputationlist")
+        cursor.executemany(
+            """
+            INSERT OR IGNORE INTO reputationlist (network, start_ip, end_ip, netmask)
+            VALUES (?, ?, ?, ?)
+        """,
+            [encode_network_range(*record) for record in records],
+        )
+        conn.commit()
+        return True
+    except sqlite3.Error as e:
+        conn.rollback()
+        log_error(logger, f"[ERROR] Error replacing reputation database: {e}")
+        return False
+    finally:
+        # Properly disconnect from the database
+        disconnect_from_db(conn)
+
+
 def get_all_reputation_records():
     """
     Retrieve all reputation records from the database.

@@ -1192,6 +1192,52 @@ class FlowCollectorTests(unittest.TestCase):
         self.assertEqual([row[0] for row in records], ["2001:db8::/32"])
         self.assertEqual(records[0][1], int(ipaddress.ip_address("2001:db8::")))
 
+    def test_reputation_import_merges_urls_and_replaces_old_entries(self):
+        insert_reputation("203.0.113.9/32", 3405803785, 3405803785, 32)
+        bodies = {
+            "https://example.invalid/a": "# first list\n192.0.2.0/24\n198.51.100.7\n",
+            "https://example.invalid/b": "198.51.100.7\n203.0.113.200\nnot-an-ip\n",
+        }
+
+        def fake_get(url, timeout):
+            response = Mock()
+            response.text = bodies[url]
+            return response
+
+        with patch.object(reputation.requests, "get", side_effect=fake_get):
+            reputation.import_reputation_list(
+                {
+                    "ReputationUrl": "https://example.invalid/a, https://example.invalid/b",
+                    "ReputationListRemove": "",
+                }
+            )
+        records = get_all_reputation_records()
+        self.assertEqual(
+            sorted(row[0] for row in records),
+            ["192.0.2.0/24", "198.51.100.7/32", "203.0.113.200/32"],
+        )
+
+    def test_reputation_import_keeps_old_entries_when_a_download_fails(self):
+        insert_reputation("203.0.113.9/32", 3405803785, 3405803785, 32)
+
+        def fake_get(url, timeout):
+            if url.endswith("/b"):
+                raise reputation.requests.exceptions.ConnectionError("down")
+            response = Mock()
+            response.text = "192.0.2.0/24\n"
+            return response
+
+        with patch.object(reputation.requests, "get", side_effect=fake_get):
+            reputation.import_reputation_list(
+                {
+                    "ReputationUrl": "https://example.invalid/a,https://example.invalid/b",
+                    "ReputationListRemove": "",
+                }
+            )
+        self.assertEqual(
+            [row[0] for row in get_all_reputation_records()], ["203.0.113.9/32"]
+        )
+
     def test_maxmind_import_reads_both_address_families_and_local_ipv6(self):
         for filename, data in (
             (

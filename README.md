@@ -898,7 +898,7 @@ The backend also removes `dbperformance` records older than 180 days at startup.
 | --- | --- | --- |
 | `BannedCountryList` | `North Korea,Iran,Russia,Ukraine,Georgia,Armenia,Azerbaijan,Belarus,Syria,Venezuela,Cuba,Myanmar,Afghanistan` | Countries used by geolocation flow detection. |
 | `MaxMindAPIKey` | empty | MaxMind API key, if used for geolocation data. |
-| `ReputationUrl` | `https://iplists.firehol.org/files/firehol_level1.netset` | Reputation list URL. |
+| `ReputationUrl` | `https://iplists.firehol.org/files/firehol_level1.netset` | Reputation list URL. Several URLs can be given separated by commas, for example `https://iplists.firehol.org/files/firehol_level1.netset,https://netapi.com/api2/netapi-compromised-ips.txt`. Lists hold one IP or CIDR per line and `#` comments. The table is replaced from all lists on every fetch, and kept as it was if a download fails. NetAPI's list holds the IPv4 addresses that attacked its honeypot sensors in the last 48 hours (CC BY 4.0), refreshed hourly. Lists are fetched once per `IntegrationFetchInterval`. |
 | `ReputationListRemove` | `192.168.0.0/16,0.0.0.0/8,224.0.0.0/3,169.254.0.0/16` | Networks removed from imported reputation lists. |
 | `TorNodesUrl` | `https://www.dan.me.uk/torlist/?full` | Tor node list URL. |
 | `ImportAsnDatabase` | `1` | Import IP-to-ASN data. |

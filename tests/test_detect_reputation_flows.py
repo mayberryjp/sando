@@ -117,6 +117,56 @@ class ReputationFlowDetectionTests(unittest.TestCase):
                 warning.assert_called_once()
                 alert.assert_called_once()
 
+    def test_single_addresses_and_wider_ranges_are_all_matched(self):
+        data = []
+        for cidr in ("192.0.2.0/24", "198.51.100.7/32", "198.51.100.9/32"):
+            data += self.reputation(cidr)
+        data += self.reputation("2001:db8:2::5/128")
+        data += self.reputation("2001:db8:3::/48")
+        rows = [
+            self.row("10.0.0.10", dst)
+            for dst in (
+                "192.0.2.77",  # inside the wide range
+                "198.51.100.7",  # single address
+                "198.51.100.8",  # between two single addresses
+                "198.51.100.9",  # single address after a gap
+                "203.0.113.1",  # not listed
+            )
+        ] + [
+            self.row("2001:db8:1::10", dst)
+            for dst in ("2001:db8:2::5", "2001:db8:3::99", "2001:db8:2::6")
+        ]
+        with patch("src.detect.detect_reputation_flows.handle_alert") as alert:
+            detect_reputation_flows(rows, self.config, data)
+        self.assertEqual(
+            [call.args[6] for call in alert.call_args_list],
+            [
+                "192.0.2.77",
+                "198.51.100.7",
+                "198.51.100.9",
+                "2001:db8:2::5",
+                "2001:db8:3::99",
+            ],
+        )
+        self.assertEqual(
+            [call.args[7] for call in alert.call_args_list],
+            [
+                "192.0.2.0/24",
+                "198.51.100.7/32",
+                "198.51.100.9/32",
+                "2001:db8:2::5/128",
+                "2001:db8:3::/48",
+            ],
+        )
+
+    def test_address_inside_a_range_after_a_nested_single_address_is_matched(self):
+        data = self.reputation("192.0.2.0/24") + self.reputation("192.0.2.5/32")
+        with patch("src.detect.detect_reputation_flows.handle_alert") as alert:
+            detect_reputation_flows(
+                [self.row("10.0.0.10", "192.0.2.200")], self.config, data
+            )
+        alert.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()
