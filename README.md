@@ -62,6 +62,17 @@ Videos:
 - Works with Home Assistant and Homepage.dev dashboard and potentially more
 - Works with Pihole and PfSense, OPNSense
 - Works with various reputation and geolist providers like MaxMind, IPASN, Tor list, etc
+- Reputation, MaxMind geolocation, ASN/ISP, IANA services, and Tor node refreshes
+  replace their stored snapshots atomically after validating the input. Removed
+  upstream entries are removed locally, and country/site and ASN/ISP changes
+  take effect on the next successful refresh. Failed downloads (without usable
+  MaxMind cached CSVs), malformed/empty feeds, or database write failures retain
+  the previous snapshot.
+- MaxMind refreshes require both IPv4 and IPv6 blocks CSVs and the locations CSV;
+  valid cached CSVs remain a fallback when downloading fails. Local, other-network,
+  and multicast labels are applied after country data. Reputation exclusions
+  apply to the replacement snapshot, including clearing it when every downloaded
+  network is excluded. ASN download ETags advance only after a committed refresh.
 
 ### ⚡ **Lightweight and Efficient**
 - Designed to run on minimal hardware.
@@ -898,7 +909,7 @@ The backend also removes `dbperformance` records older than 180 days at startup.
 | --- | --- | --- |
 | `BannedCountryList` | `North Korea,Iran,Russia,Ukraine,Georgia,Armenia,Azerbaijan,Belarus,Syria,Venezuela,Cuba,Myanmar,Afghanistan` | Countries used by geolocation flow detection. |
 | `MaxMindAPIKey` | empty | MaxMind API key, if used for geolocation data. |
-| `ReputationUrl` | `https://iplists.firehol.org/files/firehol_level1.netset` | Reputation list URL. |
+| `ReputationUrl` | `https://iplists.firehol.org/files/firehol_level1.netset` | One reputation list URL or comma-separated URLs. Feeds are merged with duplicate networks removed; all feeds must download and validate before replacing the snapshot. |
 | `ReputationListRemove` | `192.168.0.0/16,0.0.0.0/8,224.0.0.0/3,169.254.0.0/16` | Networks removed from imported reputation lists. |
 | `TorNodesUrl` | `https://www.dan.me.uk/torlist/?full` | Tor node list URL. |
 | `ImportAsnDatabase` | `1` | Import IP-to-ASN data. |

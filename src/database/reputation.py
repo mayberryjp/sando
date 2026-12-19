@@ -1,7 +1,7 @@
 import logging
 import sqlite3
 
-from src.database.core import connect_to_db, disconnect_from_db
+from src.database.core import connect_to_db, disconnect_from_db, replace_all_records
 from src.utils.locallogging import log_error
 from src.utils.network import decode_ip_number, encode_network_range
 
@@ -44,6 +44,15 @@ def insert_reputation(network, start_ip, end_ip, netmask):
     finally:
         # Properly disconnect from the database
         disconnect_from_db(conn)
+
+
+def replace_reputation_records(rows):
+    return replace_all_records(
+        "reputationlist",
+        """INSERT OR IGNORE INTO reputationlist
+           (network, start_ip, end_ip, netmask) VALUES (?, ?, ?, ?)""",
+        (encode_network_range(*row) for row in rows),
+    )
 
 
 def get_all_reputation_records():

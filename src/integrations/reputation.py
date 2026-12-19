@@ -1,53 +1,62 @@
 import logging
-import sqlite3
 from ipaddress import ip_network
 
 import requests
 
-from src.database.reputation import get_all_reputation_records, insert_reputation
+from src.database.reputation import (
+    get_all_reputation_records,
+    replace_reputation_records,
+)
 from src.utils.locallogging import log_error, log_info
 
 
 def import_reputation_list(config_dict):
     """
-    Downloads the reputation list and imports it into the reputationlist table
-    in the geolocations.db database.
+    Merge and validate all configured reputation feeds, then replace the snapshot.
 
     Args:
         config_dict (dict): Configuration dictionary.
-        excluded_networks (list): A list of networks (in CIDR format) to exclude from the import.
     """
 
     logger = logging.getLogger(__name__)
-    reputation_url = config_dict.get(
-        "ReputationUrl", "https://iplists.firehol.org/files/firehol_level1.netset"
-    )
-
-    # Default to an empty list if no excluded networks are provided
-    excluded_networks = config_dict.get("ReputationListRemove", "").split(",")
-    if excluded_networks:
-        excluded_networks = [ip_network(net) for net in excluded_networks]
-
     try:
-        # Download the  reputation list
-        log_info(
-            logger, f"[INFO] Downloading IP bad reputation list from {reputation_url}"
+        reputation_urls = dict.fromkeys(
+            url.strip()
+            for url in config_dict.get(
+                "ReputationUrl",
+                "https://iplists.firehol.org/files/firehol_level1.netset",
+            ).split(",")
+            if url.strip()
         )
-        response = requests.get(reputation_url, timeout=10)
-        response.raise_for_status()
-        netset_data = response.text.splitlines()
+        if not reputation_urls:
+            raise ValueError("No reputation list URLs configured")
+        excluded_networks = [
+            ip_network(net.strip())
+            for net in config_dict.get("ReputationListRemove", "").split(",")
+            if net.strip()
+        ]
+        processed_networks = set()
+        for reputation_url in reputation_urls:
+            log_info(
+                logger,
+                f"[INFO] Downloading IP bad reputation list from {reputation_url}",
+            )
+            response = requests.get(reputation_url, timeout=10)
+            response.raise_for_status()
+            valid_count = 0
+            for line in response.text.splitlines():
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
 
-        # Filter and process the netset data
-        processed_networks = []
-        for line in netset_data:
-            line = line.strip()
-            if not line or line.startswith("#"):  # Ignore comments and empty lines
-                continue
+                try:
+                    network = ip_network(line)
+                except ValueError as e:
+                    raise ValueError(
+                        f"Invalid network in reputation feed {reputation_url}: {line}"
+                    ) from e
+                valid_count += 1
 
-            try:
-                network = ip_network(line)
-
-                # Exclude networks in the excluded list
                 if any(
                     network.version == excluded.version and network.overlaps(excluded)
                     for excluded in excluded_networks
@@ -55,27 +64,30 @@ def import_reputation_list(config_dict):
                     log_info(logger, f"[INFO] Excluding network: {line}")
                     continue
 
-                # Calculate start_ip, end_ip, and netmask
                 start_ip = int(network.network_address)
                 end_ip = int(network.broadcast_address)
                 netmask = network.prefixlen
-                insert_reputation(str(network), start_ip, end_ip, netmask)
-                processed_networks.append((str(network), start_ip, end_ip, netmask))
-            except ValueError:
-                log_error(
-                    logger, f"[ERROR] Invalid network entry in reputation list: {line}"
+                processed_networks.add((str(network), start_ip, end_ip, netmask))
+
+            if not valid_count:
+                raise ValueError(
+                    f"Reputation feed contains no networks: {reputation_url}"
                 )
+        if not replace_reputation_records(processed_networks):
+            return False
 
         log_info(
             logger,
             f"[INFO] Imported {len(processed_networks)} networks into the reputation table.",
         )
+        return True
     except requests.exceptions.RequestException as e:
-        log_error(logger, f"[ERROR] Failed to download reputation list: {e}")
-    except sqlite3.Error as e:
-        log_error(logger, f"[ERROR] Database error: {e}")
-    except Exception as e:
-        log_error(logger, f"[ERROR] Unexpected error: {e}")
+        log_error(
+            logger, f"[ERROR] Failed to download reputation list {reputation_url}: {e}"
+        )
+    except ValueError as e:
+        log_error(logger, f"[ERROR] Invalid reputation snapshot: {e}")
+    return False
 
 
 def load_reputation_data():

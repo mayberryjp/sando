@@ -1,7 +1,7 @@
 import logging
 import sqlite3
 
-from src.database.core import connect_to_db, disconnect_from_db
+from src.database.core import connect_to_db, disconnect_from_db, replace_all_records
 from src.utils.locallogging import log_error, log_info
 
 
@@ -51,6 +51,15 @@ def get_all_tor_nodes():
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)
+
+
+def replace_tor_nodes(addresses):
+    return replace_all_records(
+        "tornodes",
+        """INSERT OR IGNORE INTO tornodes (ip_address, import_date)
+           VALUES (?, datetime('now', 'localtime'))""",
+        ((address,) for address in addresses),
+    )
 
 
 def insert_tor_node(ip_address):

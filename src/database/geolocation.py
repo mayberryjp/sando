@@ -1,7 +1,12 @@
 import logging
 import sqlite3
 
-from src.database.core import connect_to_db, disconnect_from_db, run_timed_query
+from src.database.core import (
+    connect_to_db,
+    disconnect_from_db,
+    replace_all_records,
+    run_timed_query,
+)
 from src.utils.locallogging import log_error
 from src.utils.network import decode_ip_number, encode_ip_number, encode_network_range
 
@@ -61,6 +66,18 @@ def insert_geolocation(rows):
     finally:
         # Properly disconnect from the database
         disconnect_from_db(conn)
+
+
+def replace_geolocation_records(rows):
+    return replace_all_records(
+        "geolocation",
+        """INSERT OR REPLACE INTO geolocation
+           (network, start_ip, end_ip, netmask, country_name) VALUES (?, ?, ?, ?, ?)""",
+        (
+            (*encode_network_range(network, start, end, mask), country)
+            for network, start, end, mask, country in rows
+        ),
+    )
 
 
 def get_all_geolocations():

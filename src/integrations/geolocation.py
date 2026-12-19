@@ -15,7 +15,7 @@ from src.database.configuration import (
 from src.database.geolocation import (
     get_all_geolocations,
     get_country_by_ip_int,
-    insert_geolocation,
+    replace_geolocation_records,
 )
 from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.network import ip_network_to_range, ip_to_int
@@ -49,8 +49,6 @@ def create_geolocation_db():
     locations_csv_url = "https://download.maxmind.com/app/geoip_download?edition_id=GeoLite2-Country-CSV&license_key={api_key}&suffix=zip"
 
     temp_dir = os.path.dirname(CONST_GEOLOCATION_DB)
-    BATCH_SIZE = 1000  # Number of records to process in each batch
-
     # Define paths for files
     blocks_zip_path = os.path.join(temp_dir, "GeoLite2-Country-Blocks.zip")
     locations_zip_path = os.path.join(temp_dir, "GeoLite2-Country-Locations.zip")
@@ -98,7 +96,7 @@ def create_geolocation_db():
 
                 log_info(logger, "[INFO] Downloaded geolocation data successfully.")
 
-        except Exception as e:
+        except (requests.RequestException, OSError) as e:
             download_successful = False
             log_warn(
                 logger,
@@ -137,14 +135,14 @@ def create_geolocation_db():
             extract_flat(locations_zip_path, temp_dir)
 
         # Check if the required CSV files exist (either from download or already locally)
-        if not os.path.exists(blocks_csv_paths[0]) or not os.path.exists(
-            locations_csv_path
-        ):
+        if not all(
+            os.path.exists(path) for path in blocks_csv_paths
+        ) or not os.path.exists(locations_csv_path):
             log_error(
                 logger,
                 "[ERROR] Required CSV files not found. Cannot create geolocation database.",
             )
-            return
+            return False
 
         log_info(
             logger,
@@ -155,56 +153,49 @@ def create_geolocation_db():
         log_info(logger, "[INFO] Loading country locations data...")
         locations = {}
         with open(locations_csv_path, "r", encoding="utf-8") as locations_file:
-            reader = csv.DictReader(locations_file)
+            reader = csv.DictReader(locations_file, strict=True)
+            if not {"geoname_id", "country_name"}.issubset(reader.fieldnames or []):
+                raise ValueError("MaxMind locations CSV is missing required columns")
             for row in reader:
+                if (
+                    None in row
+                    or row.get("country_name") is None
+                    or not row.get("geoname_id")
+                ):
+                    raise ValueError("Malformed MaxMind locations row")
                 geoname_id = row["geoname_id"]
                 country_name = row.get("country_name", "")
                 locations[geoname_id] = country_name
 
-        # Step 4: Populate the database from the country blocks CSV file in batches
+        # Prepare the complete country snapshot before changing the database.
         log_info(
             logger, "[INFO] Populating the SQLite database with country blocks data..."
         )
         geolocation_batch = []
-        total_records = 0
-
         for blocks_csv_path in blocks_csv_paths:
-            if not os.path.exists(blocks_csv_path):
-                log_warn(
-                    logger,
-                    f"[WARN] Missing {blocks_csv_path}; IPv6 country enrichment unavailable until data is refreshed",
-                )
-                continue
             with open(blocks_csv_path, "r", encoding="utf-8") as blocks_file:
-                reader = csv.DictReader(blocks_file)
+                reader = csv.DictReader(blocks_file, strict=True)
+                if not {"network", "geoname_id"}.issubset(reader.fieldnames or []):
+                    raise ValueError(
+                        f"MaxMind blocks CSV is missing required columns: {blocks_csv_path}"
+                    )
+                previous_count = len(geolocation_batch)
                 for row in reader:
-                    network = row["network"]
+                    if None in row or row.get("geoname_id") is None:
+                        raise ValueError("Malformed MaxMind blocks row")
+                    network = str(ipaddress.ip_network(row["network"], strict=False))
                     start_ip, end_ip, netmask = ip_network_to_range(network)
-                    if start_ip is None:
-                        continue
 
                     country_name = locations.get(row.get("geoname_id"))
                     geolocation_batch.append(
                         (network, start_ip, end_ip, netmask, country_name)
                     )
-                    if len(geolocation_batch) >= BATCH_SIZE:
-                        success_count, _ = insert_geolocation(geolocation_batch)
-                        total_records += success_count
-                        geolocation_batch = []
-                        log_info(
-                            logger,
-                            f"[INFO] Inserted {total_records} geolocation records so far...",
-                        )
-
-        # Process any remaining records in the last batch
-        if geolocation_batch:
-            success_count, _ = insert_geolocation(geolocation_batch)
-            total_records += success_count
-            log_info(
-                logger,
-                f"[INFO] Inserted {total_records} total MaxMind geolocation records",
-            )
-            geolocation_batch = []  # Clear the batch
+                if len(geolocation_batch) == previous_count:
+                    raise ValueError(
+                        f"MaxMind blocks CSV contains no networks: {blocks_csv_path}"
+                    )
+        if not geolocation_batch or not locations:
+            raise ValueError("MaxMind snapshot contains no country data")
 
         # After processing CSV files, add LOCAL_NETWORKS
         log_info(logger, "[INFO] Adding LOCAL_NETWORKS to geolocation database...")
@@ -212,6 +203,7 @@ def create_geolocation_db():
 
         other_networks_set = set()
         for site_name, network in get_other_networks(config_dict):
+            network = str(ipaddress.ip_network(network, strict=False))
             start_ip, end_ip, netmask = ip_network_to_range(network)
             if start_ip is not None:
                 local_networks_batch.append(
@@ -220,13 +212,9 @@ def create_geolocation_db():
                 other_networks_set.add(network)
 
         for network in LOCAL_NETWORKS:
+            network = str(ipaddress.ip_network(network, strict=False))
             if network in other_networks_set:
                 continue  # Skip if already in other_networks
-            try:
-                ipaddress.ip_network(network, strict=False)
-            except ValueError as exc:
-                log_warn(logger, f"[WARN] Invalid local network {network}: {exc}")
-                continue
             start_ip, end_ip, netmask = ip_network_to_range(network)
             if start_ip is None:
                 continue
@@ -240,18 +228,16 @@ def create_geolocation_db():
         )
         log_info(logger, "[INFO] Adding Other Networks to geolocation database...")
 
-        # Process the local networks batch
-        if local_networks_batch:
-            success_count, _ = insert_geolocation(local_networks_batch)
-            log_info(
-                logger,
-                f"[INFO] Added {success_count} local and other network records to geolocation database",
-            )
+        geolocation_batch.extend(local_networks_batch)
+        if not replace_geolocation_records(geolocation_batch):
+            return False
 
         log_info(logger, "[INFO] Geolocation database created successfully.")
+        return True
 
-    except Exception as e:
+    except (OSError, csv.Error, ValueError, zipfile.BadZipFile) as e:
         log_error(logger, f"[ERROR] Error creating geolocation database: {e}")
+        return False
 
 
 def load_geolocation_data():

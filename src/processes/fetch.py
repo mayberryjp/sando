@@ -109,7 +109,6 @@ def main():
     log_info(logger, "[INFO] Started hourly DNS logs fetch thread")
 
     while True:
-
         config_dict = get_config_settings()
         if not config_dict:
             log_error(logger, "[ERROR] Failed to load configuration settings")
@@ -157,38 +156,49 @@ def main():
         try:
             if config_dict.get("ImportAsnDatabase", 0) > 0:
                 log_info(logger, "[INFO] Retrieving IP2ASN Database...")
-                create_asn_database()
-                log_info(logger, "[INFO] IP2ASN update finished.")
+                if create_asn_database():
+                    log_info(logger, "[INFO] IP2ASN update finished.")
+                else:
+                    log_error(logger, "[ERROR] IP2ASN update failed.")
         except Exception as e:
             log_error(logger, f"[ERROR] Error during data fetch: {e}")
 
         try:
             if config_dict.get("TorFlowDetection", 0) > 0:
                 log_info(logger, "[INFO] Fetching and updating Tor node list...")
-                update_tor_nodes(config_dict)
-                log_info(logger, "[INFO] Tor node list update finished.")
+                if update_tor_nodes(config_dict):
+                    log_info(logger, "[INFO] Tor node list update finished.")
+                else:
+                    log_error(logger, "[ERROR] Tor node list update failed.")
         except Exception as e:
             log_error(logger, f"[ERROR] Error during data fetch: {e}")
 
         try:
             if config_dict.get("ReputationListDetection", 0) > 0:
                 log_info(logger, "[INFO] Fetching and updating reputation list...")
-                import_reputation_list(config_dict)
-                log_info(logger, "[INFO] Reputation list update finished.")
+                if import_reputation_list(config_dict):
+                    log_info(logger, "[INFO] Reputation list update finished.")
+                else:
+                    log_error(logger, "[ERROR] Reputation list update failed.")
         except Exception as e:
             log_error(logger, f"[ERROR] Error during data fetch: {e}")
 
         try:
             if config_dict.get("ImportServicesList", 0) > 0:
                 log_info(logger, "[INFO] Fetching and updating services list...")
-                create_services_db()
-                log_info(logger, "[INFO] Services list download finished.")
+                if create_services_db():
+                    log_info(logger, "[INFO] Services list download finished.")
+                else:
+                    log_error(logger, "[ERROR] Services list update failed.")
         except Exception as e:
             log_error(logger, f"[ERROR] Error during data fetch: {e}")
 
         log_info(logger, "[INFO] Fetching and updating geolocation data..")
-        create_geolocation_db()
-        log_info(logger, "[INFO] Geolocation update finished.")
+        geolocation_result = create_geolocation_db()
+        if geolocation_result is True:
+            log_info(logger, "[INFO] Geolocation update finished.")
+        elif geolocation_result is False:
+            log_error(logger, "[ERROR] Geolocation update failed.")
 
         log_info(logger, "[INFO] Creating DNS Key Value Pairs..")
         create_dns_key_value()

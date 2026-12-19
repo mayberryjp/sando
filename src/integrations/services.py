@@ -5,15 +5,14 @@ import sqlite3
 
 import requests
 
-from src.database.core import delete_all_records
-from src.database.services import get_all_services_database, insert_services_bulk
+from src.database.services import get_all_services_database, replace_services_records
 from src.utils.locallogging import log_error, log_info
 
 
 def create_services_db():
     """
     Downloads the IANA service names and port numbers CSV and stores it in the database
-    using efficient bulk inserts.
+    as an atomic, validated snapshot.
 
     The function creates a 'services' table with columns:
     - port_number (integer)
@@ -43,19 +42,24 @@ def create_services_db():
         # Step 2: Parse and insert the CSV data
         log_info(logger, "[INFO] Parsing and preparing IANA services data...")
 
-        delete_all_records("services")
-
         # Parse CSV
         csv_data = io.StringIO(response.text)
-        reader = csv.DictReader(csv_data)
+        reader = csv.DictReader(csv_data, strict=True)
+        required_fields = {
+            "Service Name",
+            "Port Number",
+            "Transport Protocol",
+            "Description",
+        }
+        if not required_fields.issubset(reader.fieldnames or []):
+            raise ValueError("IANA CSV is missing required columns")
 
         # Collect records for bulk insert
-        batch_size = 1000
         service_records = []
-        total_count = 0
-        batch_count = 0
 
         for row in reader:
+            if None in row or any(row[field] is None for field in required_fields):
+                raise ValueError("Malformed IANA CSV row")
             service_name = row.get("Service Name", "")
             port_number = row.get("Port Number", "")
             protocol = row.get("Transport Protocol", "")
@@ -65,64 +69,29 @@ def create_services_db():
             if not port_number or "-" in port_number:
                 continue
 
-            try:
-                # Convert port to integer
-                port_int = int(port_number)
-
-                # Add to batch
-                service_records.append((port_int, protocol, service_name, description))
-                batch_count += 1
-
-                # Insert in batches to avoid large transactions
-                if batch_count >= batch_size:
-                    success, count = insert_services_bulk(service_records)
-                    if success:
-                        total_count += count
-                        log_info(
-                            logger,
-                            f"[INFO] Processed batch of {count} service entries (total: {total_count})...",
-                        )
-                    else:
-                        log_error(
-                            logger,
-                            f"[ERROR] Failed to insert batch of {len(service_records)} records",
-                        )
-
-                    # Reset batch
-                    service_records = []
-                    batch_count = 0
-
-            except ValueError:
-                # Skip rows where port cannot be converted to integer
-                continue
-
-        # Insert any remaining records
-        if service_records:
-            success, count = insert_services_bulk(service_records)
-            if success:
-                total_count += count
-            else:
-                log_error(
-                    logger,
-                    f"[ERROR] Failed to insert final batch of {len(service_records)} records",
+            port_int = int(port_number)
+            if not 0 <= port_int <= 65535:
+                raise ValueError(
+                    f"Invalid IANA port/protocol: {port_number}/{protocol}"
                 )
+            service_records.append((port_int, protocol, service_name, description))
+
+        if not service_records:
+            raise ValueError("IANA feed contains no usable service records")
+        if not replace_services_records(service_records):
+            return False
 
         log_info(
             logger,
-            f"[INFO] Successfully loaded {total_count} IANA service entries into the database.",
+            f"[INFO] Successfully loaded {len(service_records)} IANA service entries into the database.",
         )
         return True
 
     except requests.RequestException as e:
         log_error(logger, f"[ERROR] Error downloading IANA services CSV: {e}")
         return False
-    except sqlite3.Error as e:
-        log_error(
-            logger, f"[ERROR] Database error while creating services database: {e}"
-        )
-        return False
-    except Exception as e:
-        log_error(logger, f"[ERROR] Unexpected error creating services database: {e}")
+    except (csv.Error, ValueError) as e:
+        log_error(logger, f"[ERROR] Invalid IANA services snapshot: {e}")
         return False
 
 

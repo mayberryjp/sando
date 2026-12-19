@@ -119,6 +119,26 @@ def delete_all_records(table_name):
             disconnect_from_db(conn)
 
 
+def replace_all_records(table_name, insert_sql, rows):
+    """Replace a validated reference snapshot atomically, rolling back on failure."""
+    logger = logging.getLogger(__name__)
+    conn = connect_to_db(table_name)
+    if not conn:
+        log_error(logger, f"[ERROR] Unable to connect for {table_name} refresh")
+        return False
+
+    try:
+        with conn:
+            conn.execute(f"DELETE FROM {table_name}")
+            conn.executemany(insert_sql, rows)
+        return True
+    except (sqlite3.Error, ValueError, TypeError, OverflowError) as exc:
+        log_error(logger, f"[ERROR] Failed to replace {table_name} snapshot: {exc}")
+        return False
+    finally:
+        disconnect_from_db(conn)
+
+
 def get_row_count(table_name):
     """
     Get the total number of rows in a specified database table.

@@ -3,7 +3,12 @@ import logging
 import sqlite3
 import time
 
-from src.database.core import connect_to_db, disconnect_from_db, run_timed_query
+from src.database.core import (
+    connect_to_db,
+    disconnect_from_db,
+    replace_all_records,
+    run_timed_query,
+)
 from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.network import (
     decode_ip_number,
@@ -11,6 +16,19 @@ from src.utils.network import (
     encode_network_range,
     ip_to_int,
 )
+
+
+def replace_asn_records(rows):
+    return replace_all_records(
+        "ipasn",
+        """INSERT OR REPLACE INTO ipasn
+           (network, start_ip, end_ip, netmask, asn, isp_name)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (
+            (*encode_network_range(network, start, end, mask), asn, isp)
+            for network, start, end, mask, asn, isp in rows
+        ),
+    )
 
 
 def get_asn_for_ip(ip_address):

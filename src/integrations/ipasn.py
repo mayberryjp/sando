@@ -1,4 +1,5 @@
 import json
+import ipaddress
 import logging
 import os
 import time
@@ -7,6 +8,7 @@ import zipfile
 import requests
 
 from src.const import CONST_IPASN_DB
+from src.database.ipasn import replace_asn_records
 from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.network import ip_network_to_range
 
@@ -129,13 +131,13 @@ def create_asn_database():
             log_info(
                 logger, "[INFO] ASN database unchanged on server, skipping download."
             )
-            return
+            return True
 
         # Step 3: Download the ASN data file (resumable, streamed to disk)
         log_info(logger, "[INFO] Downloading ASN database from oxl.app...")
         downloaded_etag = _download_with_resume(ASN_DOWNLOAD_URL, zip_path, logger)
         if downloaded_etag is None:
-            return
+            return False
 
         # Step 3: Extract the ZIP file
         log_info(logger, "[INFO] Extracting ASN database ZIP file...")
@@ -145,98 +147,54 @@ def create_asn_database():
         # Step 4: Ensure we have the extracted JSON file
         if not os.path.exists(json_path):
             log_error(logger, "[ERROR] ASN JSON file not found after extraction")
-            return
+            return False
 
         # Step 6: Parse the JSON and insert data into database
         log_info(logger, "[INFO] Processing ASN data and inserting into database...")
 
-        try:
-            # For large files, process the data
-            count = 0
-            with open(json_path, "r") as json_file:
-                data = json.load(json_file)
+        with open(json_path, "r") as json_file:
+            data = json.load(json_file)
 
-                # New JSON structure is a dictionary with ASNs as keys
-                if not isinstance(data, dict):
-                    log_error(
-                        logger,
-                        f"[ERROR] Expected a dictionary of ASN entries, got {type(data).__name__}",
-                    )
-                    return
+        if not isinstance(data, dict):
+            raise ValueError("ASN snapshot must be a dictionary")
 
-                total_entries = sum(
-                    len(asn_data.get("ipv4", [])) + len(asn_data.get("ipv6", []))
-                    for asn_data in data.values()
-                    if isinstance(asn_data, dict)
-                )
-                log_info(
-                    logger,
-                    f"[INFO] Found ASN data for {len(data)} ASNs with approximately {total_entries} network entries",
-                )
+        count = 0
+        for asn, asn_data in data.items():
+            if not isinstance(asn_data, dict):
+                raise ValueError(f"Invalid ASN entry: {asn}")
+            org_info = asn_data.get("organization", {})
+            if not isinstance(org_info, dict) or not isinstance(
+                org_info.get("name", ""), str
+            ):
+                raise ValueError(f"Invalid ASN organization: {asn}")
+            for family in ("ipv4", "ipv6"):
+                networks = asn_data.get(family, [])
+                if not isinstance(networks, list):
+                    raise ValueError(f"Invalid ASN networks: {asn}/{family}")
+                for network in networks:
+                    if not isinstance(network, str):
+                        raise ValueError(f"Invalid ASN network: {network}")
+                    parsed = ipaddress.ip_network(network, strict=False)
+                    if parsed.version != (4 if family == "ipv4" else 6):
+                        raise ValueError(f"Wrong address family: {network}")
+                    count += 1
 
-                # Process in batches for better performance
-                batch_size = 1000
-                current_batch = []
+        if not count:
+            raise ValueError("ASN snapshot contains no networks")
 
-                # Loop through each ASN entry
-                for asn, asn_data in data.items():
-                    # Skip if not a dictionary
-                    if not isinstance(asn_data, dict):
-                        log_warn(logger, f"[WARN] Skipping invalid ASN data for {asn}")
-                        continue
+        def records():
+            for asn, asn_data in data.items():
+                org_name = asn_data.get("organization", {}).get("name", "")
+                for network in asn_data.get("ipv4", []) + asn_data.get("ipv6", []):
+                    network = str(ipaddress.ip_network(network, strict=False))
+                    yield (network, *ip_network_to_range(network), str(asn), org_name)
 
-                    networks = asn_data.get("ipv4", []) + asn_data.get("ipv6", [])
-                    if not networks:
-                        continue
-
-                    # Get organization info
-                    org_info = asn_data.get("organization", {})
-                    org_name = (
-                        org_info.get("name", "") if isinstance(org_info, dict) else ""
-                    )
-
-                    # Process each network for this ASN
-                    for network in networks:
-                        # Convert network CIDR to start_ip, end_ip, netmask
-                        start_ip, end_ip, netmask = ip_network_to_range(network)
-                        if start_ip is None:
-                            continue
-
-                        # Add to current batch
-                        current_batch.append(
-                            (network, start_ip, end_ip, netmask, str(asn), org_name)
-                        )
-
-                        # Execute batch when it reaches the desired size
-                        if len(current_batch) >= batch_size:
-                            from src.database.ipasn import insert_asn_records_batch
-
-                            success, inserted = insert_asn_records_batch(current_batch)
-                            if not success:
-                                log_error(
-                                    logger,
-                                    "[ERROR] ASN batch import failed; leaving ETag unchanged for retry",
-                                )
-                                return
-                            count += inserted
-                            current_batch = []
-
-                # Insert any remaining entries in the last batch
-                if current_batch:
-                    from src.database.ipasn import insert_asn_records_batch
-
-                    success, inserted = insert_asn_records_batch(current_batch)
-                    if not success:
-                        log_error(
-                            logger,
-                            "[ERROR] ASN batch import failed; leaving ETag unchanged for retry",
-                        )
-                        return
-                    count += inserted
-
-        except json.JSONDecodeError as e:
-            log_error(logger, f"[ERROR] Invalid JSON format in ASN data file: {e}")
-            return
+        if not replace_asn_records(records()):
+            log_error(
+                logger,
+                "[ERROR] ASN snapshot replacement failed; leaving ETag unchanged for retry",
+            )
+            return False
 
         log_info(
             logger, f"[INFO] ASN database created successfully with {count} entries"
@@ -251,6 +209,8 @@ def create_asn_database():
             os.remove(zip_path)
         if os.path.exists(json_path):
             os.remove(json_path)
+        return True
 
-    except Exception as e:
+    except (OSError, ValueError, zipfile.BadZipFile) as e:
         log_error(logger, f"[ERROR] Error creating ASN database: {e}")
+        return False

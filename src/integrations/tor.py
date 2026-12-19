@@ -1,16 +1,16 @@
 import logging
+from ipaddress import ip_address
 
 import requests
 
-from src.database.core import delete_all_records
-from src.database.tornodes import insert_tor_node
+from src.database.tornodes import replace_tor_nodes
 from src.utils.locallogging import log_error, log_info
 
 
 def update_tor_nodes(config_dict):
     """
     Download and update Tor node list from dan.me.uk.
-    Deletes all existing entries in the tornodes table before updating.
+    Replace the stored snapshot only after downloading and validating every IP.
     """
     logger = logging.getLogger(__name__)
     log_info(logger, "[INFO] Starting tor node processing")
@@ -20,10 +20,6 @@ def update_tor_nodes(config_dict):
     )
 
     try:
-
-        # Use delete_all_records to clear the tornodes table
-        delete_all_records("tornodes")
-
         log_info(logger, "[INFO] About to request tor node list from dan.me.uk")
         # Download new list with timeout
         response = requests.get(
@@ -38,17 +34,24 @@ def update_tor_nodes(config_dict):
                 logger,
                 f"[ERROR] Failed to download Tor node list: {response.status_code}",
             )
-            return
+            return False
         log_info(logger, "[INFO] Successfully downloaded Tor node list")
         # Parse IPs (one per line)
-        tor_nodes = set(ip.strip() for ip in response.text.split("\n") if ip.strip())
-
-        for ip in tor_nodes:
-            insert_tor_node(ip)
+        tor_nodes = {
+            str(ip_address(line.strip()))
+            for line in response.text.splitlines()
+            if line.strip()
+        }
+        if not tor_nodes:
+            raise ValueError("Tor feed contains no IP addresses")
+        if not replace_tor_nodes(tor_nodes):
+            return False
 
         log_info(logger, f"[INFO] Updated Tor node list with {len(tor_nodes)} nodes")
 
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
         log_error(logger, f"[ERROR] Error updating Tor nodes: {e}")
+        return False
 
     log_info(logger, "[INFO] Finished tor node processing")
+    return True

@@ -1,4 +1,5 @@
 import unittest
+from contextlib import ExitStack
 from unittest.mock import call, patch
 
 from src.processes import fetch
@@ -71,3 +72,55 @@ class DnsFetchTests(unittest.TestCase):
 
         miren.assert_not_called()
         sleep.assert_called_once_with(900)
+
+
+class ReferenceFetchTests(unittest.TestCase):
+    def test_failed_reference_refreshes_are_not_logged_as_successful(self):
+        config = {
+            "ImportAsnDatabase": 1,
+            "TorFlowDetection": 1,
+            "ReputationListDetection": 1,
+            "ImportServicesList": 1,
+        }
+        with ExitStack() as stack:
+            stack.enter_context(
+                patch.object(fetch, "get_config_settings", return_value=config)
+            )
+            stack.enter_context(patch.object(fetch.threading, "Thread"))
+            stack.enter_context(
+                patch.object(fetch.time, "sleep", side_effect=StopFetch)
+            )
+            for name in (
+                "delete_old_traffic_stats",
+                "delete_aged_dbperformance",
+                "create_dns_key_value",
+                "bulk_populate_master_flow_view",
+                "check_and_insert_new_release_action",
+            ):
+                stack.enter_context(patch.object(fetch, name))
+            for name in (
+                "create_asn_database",
+                "update_tor_nodes",
+                "import_reputation_list",
+                "create_services_db",
+                "create_geolocation_db",
+            ):
+                stack.enter_context(patch.object(fetch, name, return_value=False))
+            info = stack.enter_context(patch.object(fetch, "log_info"))
+            error = stack.enter_context(patch.object(fetch, "log_error"))
+            with self.assertRaises(StopFetch):
+                fetch.main()
+        self.assertEqual(error.call_count, 5)
+        messages = [entry.args[1] for entry in info.call_args_list]
+        for dataset in (
+            "IP2ASN",
+            "Tor node list",
+            "Reputation list",
+            "Services list",
+            "Geolocation",
+        ):
+            self.assertFalse(
+                any(
+                    dataset in message and "finished" in message for message in messages
+                )
+            )
