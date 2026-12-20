@@ -71,7 +71,7 @@ def check_api_health_and_restart():
 
     for url in endpoints:
         try:
-            resp = requests.get(url, timeout=30)
+            resp = requests.get(url, timeout=60)
             if resp.status_code != 200:
                 log_error(
                     logger,

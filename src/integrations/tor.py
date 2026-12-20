@@ -27,7 +27,7 @@ def update_tor_nodes(config_dict):
             headers={
                 "User-Agent": "SANDO TorNode Checker (https://www.reddit.com/r/SandoSecurityAndDhcp/"
             },
-            timeout=30,  # 30 second timeout
+            timeout=60,
         )
         if response.status_code != 200:
             log_error(

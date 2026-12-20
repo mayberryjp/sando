@@ -68,7 +68,7 @@ class DiscordNotificationTests(unittest.TestCase):
             mock_post.call_args.kwargs["json"]["content"],
             "SANDO Security Alert - TESTPPE\n\nalert",
         )
-        self.assertEqual(mock_post.call_args.kwargs["timeout"], 10)
+        self.assertEqual(mock_post.call_args.kwargs["timeout"], 60)
 
     def test_send_discord_message_logs_non_success(self):
         response = Mock(status_code=500, text="bad")
@@ -151,7 +151,7 @@ class DiscordNotificationTests(unittest.TestCase):
             mock_post.call_args.kwargs["json"]["content"],
             f"SANDO is online - running version {VERSION} at TESTPPE.",
         )
-        self.assertEqual(mock_post.call_args.kwargs["timeout"], 10)
+        self.assertEqual(mock_post.call_args.kwargs["timeout"], 60)
 
 
 if __name__ == "__main__":

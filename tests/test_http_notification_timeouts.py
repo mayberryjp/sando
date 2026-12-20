@@ -45,7 +45,7 @@ class HttpNotificationTimeoutTests(unittest.TestCase):
         ) as mock_log_error:
             send_telegram_message("alert", {})
 
-        self.assertEqual(mock_post.call_args.kwargs["timeout"], 10)
+        self.assertEqual(mock_post.call_args.kwargs["timeout"], 60)
         mock_log_error.assert_called_once()
 
     def test_startup_telegram_timeout_is_finite_and_logged(self):
@@ -60,7 +60,7 @@ class HttpNotificationTimeoutTests(unittest.TestCase):
         ) as mock_log_error:
             send_test_telegram_message()
 
-        self.assertEqual(mock_post.call_args.kwargs["timeout"], 10)
+        self.assertEqual(mock_post.call_args.kwargs["timeout"], 60)
         mock_log_error.assert_called_once()
 
     def test_alert_telegram_unavailable_config_is_logged_without_posting(self):
@@ -97,7 +97,7 @@ class HttpNotificationTimeoutTests(unittest.TestCase):
         ) as insert_action:
             log_error(logger, "[ERROR] test error")
 
-        self.assertEqual(mock_post.call_args.kwargs["timeout"], 10)
+        self.assertEqual(mock_post.call_args.kwargs["timeout"], 60)
         mock_log_warn.assert_called_once()
         insert_action.assert_called_once()
 

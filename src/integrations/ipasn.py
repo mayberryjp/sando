@@ -20,7 +20,7 @@ def _get_remote_etag(url):
     """Return the remote file's ETag, or None. HEAD is rejected (405), so use a 1-byte ranged GET."""
     try:
         with requests.get(
-            url, headers={"Range": "bytes=0-0"}, stream=True, timeout=30
+            url, headers={"Range": "bytes=0-0"}, stream=True, timeout=60
         ) as response:
             if response.status_code in (200, 206):
                 return response.headers.get("ETag")
@@ -59,7 +59,7 @@ def _download_with_resume(url, dest_path, logger):
         try:
             # (connect timeout, per-read timeout); slow links need a generous read timeout
             with requests.get(
-                url, stream=True, timeout=(30, 60), headers=headers
+                url, stream=True, timeout=(60, 60), headers=headers
             ) as response:
                 if response.status_code == 416 and total_size and offset >= total_size:
                     return etag

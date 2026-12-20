@@ -22,7 +22,7 @@ def authenticate_pihole(pihole_url, api_token):
     payload = {"password": api_token}  # Send the password in the request body
 
     try:
-        response = requests.post(endpoint, json=payload, timeout=10)  # Use JSON payload
+        response = requests.post(endpoint, json=payload, timeout=60)  # Use JSON payload
         response.raise_for_status()
         data = response.json()
 
@@ -77,7 +77,7 @@ def get_pihole_network_devices(existing_localhosts, config_dict):
     headers = {"sid": f"{session_id}"}
 
     try:
-        response = requests.get(endpoint, headers=headers, timeout=10)
+        response = requests.get(endpoint, headers=headers, timeout=60)
         response.raise_for_status()
         data = response.json()
 
@@ -164,7 +164,7 @@ def get_pihole_dhcp_leases(existing_localhosts, config_dict):
     headers = {"sid": f"{session_id}"}
 
     try:
-        response = requests.get(endpoint, headers=headers, timeout=10)
+        response = requests.get(endpoint, headers=headers, timeout=60)
         response.raise_for_status()
         data = response.json()
 

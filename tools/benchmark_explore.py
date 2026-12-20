@@ -18,7 +18,7 @@ def benchmark_explore_endpoints(urls):
         for i in range(5):
             try:
                 start = time.perf_counter()
-                response = requests.get(url, timeout=5)
+                response = requests.get(url, timeout=60)
                 response.raise_for_status()
                 if not 200 <= response.status_code < 300:
                     raise requests.HTTPError(
@@ -32,7 +32,7 @@ def benchmark_explore_endpoints(urls):
                     f"Request {i + 1:2d}: {elapsed:.3f}s | {size:,} bytes | HTTP {response.status_code}"
                 )
             except requests.exceptions.Timeout:
-                print(f"Request {i + 1:2d}: TIMEOUT (>5s)")
+                print(f"Request {i + 1:2d}: TIMEOUT (>60s)")
             except requests.exceptions.ConnectionError:
                 print(f"Request {i + 1:2d}: CONNECTION REFUSED / UNREACHABLE")
             except requests.exceptions.RequestException as e:

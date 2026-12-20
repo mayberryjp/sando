@@ -41,7 +41,7 @@ def import_reputation_list(config_dict):
                 logger,
                 f"[INFO] Downloading IP bad reputation list from {reputation_url}",
             )
-            response = requests.get(reputation_url, timeout=10)
+            response = requests.get(reputation_url, timeout=60)
             response.raise_for_status()
             valid_count = 0
             for line in response.text.splitlines():

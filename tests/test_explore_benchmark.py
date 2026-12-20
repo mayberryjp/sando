@@ -25,7 +25,7 @@ class ExploreBenchmarkTests(unittest.TestCase):
         ) as get, redirect_stdout(output):
             self.assertEqual(main([self.URL]), 0)
         self.assertEqual(get.call_count, 5)
-        get.assert_called_with(self.URL, timeout=5)
+        get.assert_called_with(self.URL, timeout=60)
         self.assertIn("5/5 requests succeeded", output.getvalue())
 
     def test_http_errors_and_timeouts_fail_without_successful_samples(self):

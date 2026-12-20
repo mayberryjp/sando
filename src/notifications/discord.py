@@ -50,7 +50,7 @@ def send_discord_message(message, flow, local_ip=None, local_description=None):
         formatted_message = header + enriched_message
         payload = {"content": formatted_message}
         response = requests.post(
-            config_dict["DiscordWebhookUrl"], json=payload, timeout=10
+            config_dict["DiscordWebhookUrl"], json=payload, timeout=60
         )
         if response.status_code in (200, 204):
             log_info(logger, "[INFO] Discord message sent successfully.")
@@ -83,7 +83,7 @@ def send_test_discord_message():
         message = f"SANDO is online - running version {VERSION} at {SITE}."
         payload = {"content": message}
         response = requests.post(
-            config_dict["DiscordWebhookUrl"], json=payload, timeout=10
+            config_dict["DiscordWebhookUrl"], json=payload, timeout=60
         )
         if response.status_code in (200, 204):
             log_info(logger, "[INFO] Test Discord message sent successfully.")

@@ -23,7 +23,7 @@ def authenticate_adguard(adguard_url, username, password):
     try:
         endpoint = f"{adguard_url}/control/login"
         payload = {"name": username, "password": password}
-        response = session.post(endpoint, json=payload, timeout=10)
+        response = session.post(endpoint, json=payload, timeout=60)
         response.raise_for_status()
         # AdGuard Home returns 200 OK and sets a session cookie if successful
         if response.status_code == 200 and session.cookies:
@@ -76,7 +76,7 @@ def get_adguard_dns_logs(page_size, config_dict):
     # Use time_from, time_to, and question_type=A for server-side filtering
     endpoint = f"{adguard_url}/control/querylog?limit={page_size}&time_from={start_epoch}&time_to={current_epoch}&question_type=A"
     try:
-        response = session.get(endpoint, timeout=10)
+        response = session.get(endpoint, timeout=60)
         response.raise_for_status()
         data = response.json()
         queries = data.get("data", [])

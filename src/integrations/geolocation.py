@@ -72,10 +72,10 @@ def create_geolocation_db():
         try:
             # Download blocks CSV
             blocks_response = requests.get(
-                blocks_csv_url.format(api_key=api_key), stream=True, timeout=30
+                blocks_csv_url.format(api_key=api_key), stream=True, timeout=60
             )
             locations_response = requests.get(
-                locations_csv_url.format(api_key=api_key), stream=True, timeout=30
+                locations_csv_url.format(api_key=api_key), stream=True, timeout=60
             )
 
             if (

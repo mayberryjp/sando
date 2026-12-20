@@ -30,7 +30,7 @@ def create_services_db():
         log_info(
             logger, "[INFO] Downloading IANA service names and port numbers CSV..."
         )
-        response = requests.get(csv_url, timeout=30)
+        response = requests.get(csv_url, timeout=60)
 
         if response.status_code != 200:
             log_error(

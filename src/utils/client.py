@@ -35,7 +35,7 @@ def check_and_insert_new_release_action():
     logger = logging.getLogger(__name__)
     api_url = "http://api.homelabids.com:8045/api/releases"
     try:
-        response = requests.get(api_url, timeout=10)
+        response = requests.get(api_url, timeout=60)
         response.raise_for_status()
         releases = response.json()
         for release in releases:
@@ -159,7 +159,7 @@ def upload_client_definition(ip_address, client_data, machine_id):
                 "Content-Type": "application/json",
                 "User-Agent": "NetFlowIPS-Client/1.0",
             },
-            timeout=30,
+            timeout=60,
         )
 
         if response.status_code in (200, 201, 204):
@@ -274,7 +274,7 @@ def upload_configuration():
                 "Content-Type": "application/json",
                 "User-Agent": "NetFlowIPS-Client/1.0",
             },
-            timeout=30,
+            timeout=60,
         )
 
         # Check the response status
@@ -330,7 +330,7 @@ def classify_client(machine_identifier, client_data):
             api_url,
             json=client_data,
             headers=headers,
-            timeout=30,  # Timeout after 30 seconds
+            timeout=60,
         )
 
         # Check for successful response
@@ -445,7 +445,7 @@ def upload_database_metrics():
                 "Content-Type": "application/json",
                 "User-Agent": "NetFlowIPS-Client/1.0",
             },
-            timeout=30,
+            timeout=60,
         )
 
         # Check the response status

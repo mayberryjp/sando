@@ -209,7 +209,7 @@ class ReferenceSnapshotTests(unittest.TestCase):
             )
         self.assertEqual(
             get.call_args_list,
-            [call(first_url, timeout=10), call(second_url, timeout=10)],
+            [call(first_url, timeout=60), call(second_url, timeout=60)],
         )
         self.assertEqual(
             {row[0] for row in self.records("reputationlist")},

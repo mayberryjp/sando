@@ -60,7 +60,7 @@ def send_telegram_message(message, flow, local_ip=None, local_description=None):
             "text": formatted_message,
             "parse_mode": "HTML",
         }
-        response = requests.post(url, json=payload, timeout=10)
+        response = requests.post(url, json=payload, timeout=60)
         if response.status_code == 200:
             log_info(logger, "[INFO] Telegram message sent successfully.")
         else:
@@ -98,7 +98,7 @@ def send_test_telegram_message():
             "text": message,
             "parse_mode": "HTML",
         }
-        response = requests.post(url, json=payload, timeout=10)
+        response = requests.post(url, json=payload, timeout=60)
         if response.status_code == 200:
             log_info(logger, "[INFO] Test Telegram message sent successfully.")
         else:

@@ -123,7 +123,7 @@ def log_error(logger, message):
                         "MachineUniqueIdentifier"
                     ],
                 }
-                response = requests.post(url, json=payload, timeout=10)
+                response = requests.post(url, json=payload, timeout=60)
                 if response.status_code == 200:
                     log_info(logger, "[INFO] Error reported to cloud API successfully.")
                 else:

@@ -36,7 +36,7 @@ def get_miren_dns_logs(seconds, config_dict):
 
     endpoint = f"{miren_url}/queries?seconds={seconds}"
     try:
-        response = requests.get(endpoint, timeout=10)
+        response = requests.get(endpoint, timeout=60)
         response.raise_for_status()
         data = response.json()
         queries = data.get("queries", [])
