@@ -27,6 +27,18 @@ def setup_explore_routes(app):
             limit = int(request.query.get("limit", 100))
             page = int(request.query.get("page", 0))
             data = get_latest_master_flows(limit=limit, page=page)
+            if not isinstance(data, dict) or data.get("success") is not True:
+                response.status = 500
+                return json.dumps(
+                    {
+                        "success": False,
+                        "error": (
+                            data.get("error", "Failed to retrieve explore data")
+                            if isinstance(data, dict)
+                            else "Failed to retrieve explore data"
+                        ),
+                    }
+                )
             response.content_type = "application/json"
             return json.dumps({"success": True, "data": data})
         except Exception as e:
@@ -56,6 +68,18 @@ def setup_explore_routes(app):
             data = search_master_flows_by_concat(
                 search_string, page=page, page_size=page_size
             )
+            if not isinstance(data, dict) or data.get("success") is not True:
+                response.status = 500
+                return json.dumps(
+                    {
+                        "success": False,
+                        "error": (
+                            data.get("error", "Failed to search explore data")
+                            if isinstance(data, dict)
+                            else "Failed to search explore data"
+                        ),
+                    }
+                )
             response.content_type = "application/json"
             return json.dumps({"success": True, "data": data})
         except Exception as e:

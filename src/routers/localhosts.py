@@ -204,14 +204,47 @@ def setup_localhosts_routes(app):
                     **docker_fields,
                 )
 
+                optional_updates = []
                 if ip6_address is not None:
-                    update_localhost_ip6_address(ip_address, ip6_address)
-
+                    optional_updates.append(
+                        (
+                            "ip6_address",
+                            lambda: update_localhost_ip6_address(
+                                ip_address, ip6_address
+                            ),
+                        )
+                    )
                 if alert_if_offline is not None:
-                    update_localhost_alert_if_offline(ip_address, alert_if_offline)
-
+                    optional_updates.append(
+                        (
+                            "alert_if_offline",
+                            lambda: update_localhost_alert_if_offline(
+                                ip_address, alert_if_offline
+                            ),
+                        )
+                    )
                 if domain_name is not None:
-                    update_localhost_domain_name(ip_address, domain_name)
+                    optional_updates.append(
+                        (
+                            "domain_name",
+                            lambda: update_localhost_domain_name(
+                                ip_address, domain_name
+                            ),
+                        )
+                    )
+
+                for field, update in optional_updates:
+                    result = update()
+                    if result is True:
+                        continue
+                    response.status = 404 if result is False else 500
+                    return {
+                        "error": (
+                            f"Host update failed for {field}; "
+                            "some other fields may already have been saved"
+                        ),
+                        "partial_update": True,
+                    }
 
                 response.content_type = "application/json"
                 log_info(
@@ -245,7 +278,13 @@ def setup_localhosts_routes(app):
         logger = logging.getLogger(__name__)
 
         try:
-            delete_localhost_database(ip_address)
+            deleted = delete_localhost_database(ip_address)
+            if deleted is None:
+                response.status = 500
+                return {"error": "Failed to delete local host and related records"}
+            if not deleted:
+                response.status = 404
+                return {"error": f"No local host found with IP address: {ip_address}"}
             # Delete the local host with the specified IP address
             response.content_type = "application/json"
             log_info(logger, f"[INFO] Deleted local host with IP address: {ip_address}")
@@ -435,6 +474,12 @@ def setup_localhosts_routes(app):
 
             alert_if_offline = bool(data["alert_if_offline"])
             success = update_localhost_alert_if_offline(ip_address, alert_if_offline)
+            if success is None:
+                response.status = 500
+                return {
+                    "success": False,
+                    "error": "Failed to update alert_if_offline",
+                }
 
             if success:
                 response.content_type = "application/json"

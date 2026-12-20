@@ -30,10 +30,17 @@ def do_discovery():
         return
 
     broadcast_addresses = get_broadcast_addresses(get_local_network_cidrs(config_dict))
-    existing_localhosts = get_localhosts() - broadcast_addresses
+    existing_localhosts = get_localhosts()
+    if existing_localhosts is None:
+        log_error(logger, "[ERROR] Failed to load local hosts for discovery")
+        return
+    existing_localhosts -= broadcast_addresses
 
     log_info(logger, "[INFO] Threat score calculation started")
-    calculate_update_threat_scores()
+    try:
+        calculate_update_threat_scores()
+    except RuntimeError as error:
+        log_error(logger, f"[ERROR] Threat score calculation failed: {error}")
     log_info(logger, "[INFO] Threat score calculation finished")
 
     combined_results = {}

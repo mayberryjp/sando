@@ -415,7 +415,7 @@ def delete_alert_database(alert_id):
         alert_id (str): The ID of the alert to delete
 
     Returns:
-        bool: True if the deletion was successful, False otherwise
+        bool | None: True if deleted, False if not found, or None on failure.
     """
     logger = logging.getLogger(__name__)
 
@@ -424,7 +424,7 @@ def delete_alert_database(alert_id):
         conn = connect_to_db("alerts")
         if not conn:
             log_error(logger, "[ERROR] Unable to connect to alerts database.")
-            return False
+            return None
 
         cursor = conn.cursor()
 
@@ -446,12 +446,12 @@ def delete_alert_database(alert_id):
         log_error(
             logger, f"[ERROR] Database error while deleting alert {alert_id}: {e}"
         )
-        return False
+        return None
     except Exception as e:
         log_error(
             logger, f"[ERROR] Unexpected error while deleting alert {alert_id}: {e}"
         )
-        return False
+        return None
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)
@@ -788,7 +788,7 @@ def update_alert_acknowledgment(alert_id, acknowledged):
         acknowledged (int): 1 for acknowledged, 0 for not acknowledged
 
     Returns:
-        bool: True if the update was successful, False otherwise
+        bool | None: True if updated, False if not found, or None on failure.
     """
     logger = logging.getLogger(__name__)
 
@@ -797,7 +797,7 @@ def update_alert_acknowledgment(alert_id, acknowledged):
         conn = connect_to_db("alerts")
         if not conn:
             log_error(logger, "[ERROR] Unable to connect to alerts database.")
-            return False
+            return None
 
         cursor = conn.cursor()
 
@@ -822,12 +822,12 @@ def update_alert_acknowledgment(alert_id, acknowledged):
         log_error(
             logger, f"[ERROR] Database error while updating alert acknowledgment: {e}"
         )
-        return False
+        return None
     except Exception as e:
         log_error(
             logger, f"[ERROR] Unexpected error while updating alert acknowledgment: {e}"
         )
-        return False
+        return None
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)
@@ -885,7 +885,7 @@ def delete_ignorelisted_alerts(ignorelist_id, src_ip, dst_ip, dst_port, protocol
         protocol (str): Protocol to match, or "*" for any
 
     Returns:
-        int: The number of deleted alerts
+        int | None: The number deleted, or None if the operation failed.
     """
     logger = logging.getLogger(__name__)
     alerts_deleted = 0
@@ -894,7 +894,7 @@ def delete_ignorelisted_alerts(ignorelist_id, src_ip, dst_ip, dst_port, protocol
         conn_alerts = connect_to_db("alerts")
         if not conn_alerts:
             log_error(logger, "[ERROR] Unable to connect to alerts database.")
-            return alerts_deleted
+            return None
 
         cursor_alerts = conn_alerts.cursor()
 
@@ -934,13 +934,13 @@ def delete_ignorelisted_alerts(ignorelist_id, src_ip, dst_ip, dst_port, protocol
             logger,
             f"[ERROR] Database error while applying ignorelist entry {ignorelist_id}: {e}",
         )
-        return 0
+        return None
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while applying ignorelist entry {ignorelist_id}: {e}",
         )
-        return 0
+        return None
     finally:
         if "conn_alerts" in locals() and conn_alerts:
             disconnect_from_db(conn_alerts)

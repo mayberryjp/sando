@@ -62,13 +62,13 @@ class AlertsPaginationTests(unittest.TestCase):
         setup_alerts_routes(self.app)
         self.expected_ids = [f"alert-{i:03d}" for i in reversed(range(235))]
 
-    def get_alerts(self, query=""):
+    def get_alerts(self, query="", path="/api/alerts/recent"):
         statuses = []
         body = b"".join(
             self.app(
                 {
                     "REQUEST_METHOD": "GET",
-                    "PATH_INFO": "/api/alerts/recent",
+                    "PATH_INFO": path,
                     "QUERY_STRING": query,
                     "SERVER_NAME": "localhost",
                     "SERVER_PORT": "80",
@@ -108,6 +108,29 @@ class AlertsPaginationTests(unittest.TestCase):
         )
         self.assertIs(alerts[0]["acknowledged"], False)
         self.assertEqual(alerts[0]["local_description"], "Test host")
+
+    def test_all_alerts_preserves_enrichment_fields(self):
+        stored_alert = {
+            "id": "alert-with-enrichment",
+            "ip_address": "192.168.1.2",
+            "category": "Test",
+            "alert_enrichment_1": "first distinct detail",
+            "alert_enrichment_2": "second distinct detail",
+            "times_seen": 1,
+            "first_seen": "2026-11-01 00:00:00",
+            "last_seen": "2026-11-30 00:00:00",
+            "acknowledged": 0,
+        }
+        with patch("src.routers.alerts.get_all_alerts", return_value=[stored_alert]):
+            status, alerts = self.get_alerts(path="/api/alerts")
+
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            alerts[0]["alert_enrichment_1"], "first distinct detail"
+        )
+        self.assertEqual(
+            alerts[0]["alert_enrichment_2"], "second distinct detail"
+        )
 
     def test_limit_has_no_100_row_cap(self):
         self.assert_page("limit=150", self.expected_ids[:150])

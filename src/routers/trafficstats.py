@@ -29,6 +29,9 @@ def setup_trafficstats_routes(app):
         try:
             # Call the function to get traffic status for all IPs
             ip_traffic_status = get_all_ips_traffic_status()
+            if ip_traffic_status is None:
+                response.status = 500
+                return {"error": "Failed to retrieve traffic status"}
 
             response.content_type = "application/json"
             active_count = sum(1 for status in ip_traffic_status.values() if status)

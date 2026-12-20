@@ -9,7 +9,7 @@ from src.database.trafficstats import (
     get_traffic_stats_for_ip,
 )
 from src.notifications.core import handle_alert
-from src.utils.locallogging import log_info
+from src.utils.locallogging import log_error, log_info
 
 
 def detect_bandwidth_anomaly(config_dict):
@@ -28,6 +28,12 @@ def detect_bandwidth_anomaly(config_dict):
 
     # Get traffic status for all IPs (not strictly needed, but could be used to skip inactive hosts)
     ip_traffic_status = get_all_ips_traffic_status()
+    if ip_traffic_status is None:
+        log_error(
+            logger,
+            "[ERROR] Failed to load traffic status for bandwidth anomaly detection",
+        )
+        return
 
     for host in localhosts:
         ip = host.get("ip_address")

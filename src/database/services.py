@@ -16,7 +16,7 @@ def get_services_by_port(port_number):
     Returns:
         dict: A dictionary where keys are protocols (e.g., 'tcp', 'udp') and values
               are dictionaries containing 'service_name' and 'description'.
-              Returns an empty dictionary if no services found or an error occurs.
+              Returns an empty dictionary if no services are found, or None on failure.
     """
     logger = logging.getLogger(__name__)
 
@@ -25,7 +25,7 @@ def get_services_by_port(port_number):
         conn = connect_to_db("services")
         if not conn:
             log_error(logger, "[ERROR] Unable to connect to services database.")
-            return {}
+            return None
 
         cursor = conn.cursor()
 
@@ -58,13 +58,13 @@ def get_services_by_port(port_number):
             logger,
             f"[ERROR] Database error while retrieving services for port {port_number}: {e}",
         )
-        return {}
+        return None
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while retrieving services for port {port_number}: {e}",
         )
-        return {}
+        return None
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)

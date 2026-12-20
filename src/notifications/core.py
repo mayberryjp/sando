@@ -4,8 +4,34 @@ from src.database.alerts import log_alert_to_db
 from src.database.localhosts import get_localhost_by_ip
 from src.notifications.discord import send_discord_message
 from src.notifications.telegram import send_telegram_message
-from src.utils.locallogging import log_info, log_warn
+from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.synthetic_context import is_synthetic
+
+
+def _send_alert_notifications(
+    logger,
+    telegram_message,
+    original_flow,
+    local_ip,
+    local_description,
+):
+    providers = (
+        ("Telegram", send_telegram_message),
+        ("Discord", send_discord_message),
+    )
+    for provider_name, sender in providers:
+        try:
+            sender(
+                telegram_message,
+                original_flow,
+                local_ip=local_ip,
+                local_description=local_description,
+            )
+        except Exception as exc:
+            log_error(
+                logger,
+                f"[ERROR] Failed to send {provider_name} alert notification: {exc}",
+            )
 
 
 def handle_alert(
@@ -83,17 +109,12 @@ def handle_alert(
                     if localhost_info and len(localhost_info) > 12
                     else ""
                 )
-                send_telegram_message(
+                _send_alert_notifications(
+                    logger,
                     telegram_message,
                     original_flow,
-                    local_ip=local_ip,
-                    local_description=local_description,
-                )
-                send_discord_message(
-                    telegram_message,
-                    original_flow,
-                    local_ip=local_ip,
-                    local_description=local_description,
+                    local_ip,
+                    local_description,
                 )
             elif insert_or_update == "update" and detection_level == 3:
                 log_info(
@@ -105,17 +126,12 @@ def handle_alert(
                     if localhost_info and len(localhost_info) > 12
                     else ""
                 )
-                send_telegram_message(
+                _send_alert_notifications(
+                    logger,
                     telegram_message,
                     original_flow,
-                    local_ip=local_ip,
-                    local_description=local_description,
-                )
-                send_discord_message(
-                    telegram_message,
-                    original_flow,
-                    local_ip=local_ip,
-                    local_description=local_description,
+                    local_ip,
+                    local_description,
                 )
             elif not insert_or_update:
                 log_warn(

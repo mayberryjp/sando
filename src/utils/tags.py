@@ -159,11 +159,24 @@ def tag_custom(record, tag_entries):
                 or tag_dst_ip == "*"
             )
 
-            # Port check - handle string conversion for wildcard
-            port_match = tag_dst_port == "*" or tag_dst_port in (
-                record["src_port"],
-                record["dst_port"],
-            )
+            # JSON decodes quoted ports as strings, while flow records use integers.
+            if tag_dst_port == "*":
+                port_match = True
+            elif isinstance(tag_dst_port, bool):
+                port_match = False
+            elif isinstance(tag_dst_port, int):
+                port_match = tag_dst_port in (
+                    record["src_port"],
+                    record["dst_port"],
+                )
+            elif isinstance(tag_dst_port, str) and tag_dst_port.isdigit():
+                numeric_port = int(tag_dst_port)
+                port_match = numeric_port in (
+                    record["src_port"],
+                    record["dst_port"],
+                )
+            else:
+                port_match = False
 
             # Protocol check - handle string conversion for wildcard
             protocol_match = (

@@ -36,13 +36,13 @@ def send_discord_message(message, flow, local_ip=None, local_description=None):
         message (str): The message to send.
         flow: The flow data associated with the alert.
     """
-    config_dict = get_config_settings()
     logger = logging.getLogger(__name__)
 
-    if not _discord_configured(config_dict):
-        return
-
     try:
+        config_dict = get_config_settings()
+        if not _discord_configured(config_dict):
+            return
+
         header = f"SANDO Security Alert - {SITE}\n\n"
         enriched_message = format_alert_message(
             message, flow, local_ip, local_description
@@ -71,16 +71,15 @@ def send_test_discord_message():
     Sends a test message to Discord at startup if Discord is enabled and a webhook URL is set.
     """
     logger = logging.getLogger(__name__)
-    config_dict = get_config_settings()
-
-    if not _discord_configured(config_dict):
-        log_warn(
-            logger,
-            "[WARN] Discord is disabled or DiscordWebhookUrl is not set. Skipping test Discord message.",
-        )
-        return
-
     try:
+        config_dict = get_config_settings()
+        if not _discord_configured(config_dict):
+            log_warn(
+                logger,
+                "[WARN] Discord is disabled or DiscordWebhookUrl is not set. Skipping test Discord message.",
+            )
+            return
+
         message = f"SANDO is online - running version {VERSION} at {SITE}."
         payload = {"content": message}
         response = requests.post(

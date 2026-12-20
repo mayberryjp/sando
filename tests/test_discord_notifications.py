@@ -38,6 +38,18 @@ class DiscordNotificationTests(unittest.TestCase):
 
         mock_post.assert_not_called()
 
+    def test_send_discord_message_handles_config_read_failure(self):
+        with patch(
+            "src.notifications.discord.get_config_settings",
+            side_effect=RuntimeError("database unavailable"),
+        ), patch("src.notifications.discord.requests.post") as mock_post, patch(
+            "src.notifications.discord.log_error"
+        ) as mock_log_error:
+            send_discord_message("alert", {})
+
+        mock_post.assert_not_called()
+        mock_log_error.assert_called_once()
+
     def test_send_discord_message_accepts_204_success(self):
         response = Mock(status_code=204, text="")
         with patch(

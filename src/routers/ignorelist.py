@@ -120,9 +120,17 @@ def setup_ignorelist_routes(app):
 
             try:
 
-                insert_ignorelist_entry(
+                inserted = insert_ignorelist_entry(
                     ignorelist_id, src_ip, dst_ip, dst_port, protocol, src_port=src_port
                 )
+                if inserted is not True:
+                    response.status = 500
+                    return {
+                        "error": (
+                            "IgnoreList operation did not complete; "
+                            "the rule may have been saved but not fully applied"
+                        )
+                    }
 
                 response.content_type = "application/json"
                 log_info(
@@ -173,7 +181,13 @@ def setup_ignorelist_routes(app):
         if request.method == "DELETE":
             # Delete a ignorelist entry
             try:
-                delete_ignorelist_entry(id)
+                deleted = delete_ignorelist_entry(id)
+                if deleted is None:
+                    response.status = 500
+                    return {"error": "Failed to delete IgnoreList entry"}
+                if not deleted:
+                    response.status = 404
+                    return {"error": f"No IgnoreList entry found with ID {id}"}
                 response.content_type = "application/json"
                 log_info(logger, f"Deleted ignorelist entry: {id}")
                 return {"message": "IgnoreList entry deleted successfully"}

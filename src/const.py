@@ -522,6 +522,8 @@ CONST_INSTALL_CONFIGS = [
     ("StorePiHoleDnsQueryHistory", "0"),
     ("SendDeviceClassificationsToHomelabApi", "0"),
     ("CollectorProcessingInterval", "60"),
+    ("CollectorBacklogMax", "10000"),
+    ("CollectorBatchSize", "1000"),
     ("SendErrorsToCloudApi", "0"),
     ("RemoveMulticastFlows", "1"),
     ("TagEntries", "[]"),

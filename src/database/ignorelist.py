@@ -257,7 +257,7 @@ def delete_ignorelist_entry(ignorelist_id):
         ignorelist_id (str): The ID of the ignorelist entry to delete
 
     Returns:
-        bool: True if the deletion was successful, False otherwise
+        bool | None: True if deleted, False if not found, or None on failure.
     """
     logger = logging.getLogger(__name__)
 
@@ -266,7 +266,7 @@ def delete_ignorelist_entry(ignorelist_id):
         conn = connect_to_db("ignorelist")
         if not conn:
             log_error(logger, "[ERROR] Unable to connect to ignorelist database.")
-            return False
+            return None
 
         cursor = conn.cursor()
 
@@ -295,13 +295,13 @@ def delete_ignorelist_entry(ignorelist_id):
             logger,
             f"[ERROR] Database error while deleting ignorelist entry {ignorelist_id}: {e}",
         )
-        return False
+        return None
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while deleting ignorelist entry {ignorelist_id}: {e}",
         )
-        return False
+        return None
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)
@@ -449,7 +449,11 @@ def insert_ignorelist_entry(
                 logger,
                 f"[INFO] Applying ignorelist entry {ignorelist_id} to flow processing",
             )
-            apply_ignorelist_entry(ignorelist_id, src_ip, dst_ip, dst_port, protocol)
+            applied = apply_ignorelist_entry(
+                ignorelist_id, src_ip, dst_ip, dst_port, protocol
+            )
+            if applied is None:
+                return False
         except Exception as e:
             log_error(
                 logger, f"[ERROR] Failed to apply ignorelist entry {ignorelist_id}: {e}"
@@ -461,9 +465,11 @@ def insert_ignorelist_entry(
                 logger, f"[INFO] Deleting ignorelisted alerts for entry {ignorelist_id}"
             )
             # Delete any existing alerts that match the ignorelist entry
-            delete_ignorelisted_alerts(
+            deleted_alerts = delete_ignorelisted_alerts(
                 ignorelist_id, src_ip, dst_ip, dst_port, protocol
             )
+            if deleted_alerts is None:
+                return False
         except Exception as e:
             log_error(
                 logger,

@@ -25,6 +25,9 @@ def update_local_hosts(rows, config_dict):
 
         broadcast_addresses = get_broadcast_addresses(LOCAL_NETWORKS)
         existing_localhosts = get_localhosts()
+        if existing_localhosts is None:
+            log_error(logger, "[ERROR] Failed to load local hosts")
+            return False
         log_info(
             logger,
             f"[INFO] Loaded {len(existing_localhosts)} existing local hosts into memory",

@@ -6,6 +6,7 @@ import os
 import socket
 import sqlite3
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -592,6 +593,36 @@ class FlowCollectorTests(unittest.TestCase):
             [(None, None, 0, 0, 0)],
         )
 
+    def test_collector_queue_overflow_drops_new_datagrams_and_reports_metric(self):
+        packet_queue = Queue(maxsize=2)
+        listener = Mock()
+        results = [
+            (make_netflow_packet(dst="8.8.8.1"), ("192.0.2.1", 12345)),
+            (make_netflow_packet(dst="8.8.8.2"), ("192.0.2.1", 12345)),
+            (make_netflow_packet(dst="8.8.8.3"), ("192.0.2.1", 12345)),
+            socket.timeout(),
+        ]
+        stop = threading.Event()
+
+        def receive(*args):
+            result = results.pop(0)
+            if isinstance(result, Exception):
+                stop.set()
+                raise result
+            if listener.recvfrom.side_effect:
+                return result
+            stop.set()
+            return result
+
+        with patch.object(listener, "recvfrom", side_effect=receive):
+            collect_flow_packets(listener, packet_queue, stop, "NetFlow v5", Mock())
+
+        self.assertEqual(packet_queue.qsize(), 2)
+        self.assertEqual(
+            flow_collector.get_collector_drop_metrics("NetFlow v5"),
+            1,
+        )
+
     def test_packets_arriving_during_batch_are_deferred_to_next_batch(self):
         packet_queue = Queue()
         packet_queue.put((make_netflow_packet(), ("192.0.2.1", 12345), time.time()))
@@ -1097,6 +1128,37 @@ class FlowCollectorTests(unittest.TestCase):
         )
         self.assertEqual(record["tags"], "Multicast;LinkLocal;IPv6;")
         self.assertNotIn("Broadcast;", record["tags"])
+
+    def test_custom_tag_numeric_ports_match_both_directions(self):
+        self.config["AlertOnCustomTags"] = 1
+        base_record = {
+            "src_ip": "192.168.1.10",
+            "dst_ip": "8.8.8.8",
+            "src_port": 50000,
+            "dst_port": 443,
+            "protocol": 6,
+        }
+
+        cases = (
+            ("quoted forward", "443", {"src_port": 50000, "dst_port": 443}, "Web;"),
+            ("numeric forward", 443, {"src_port": 50000, "dst_port": 443}, "Web;"),
+            ("quoted reply", "443", {"src_port": 443, "dst_port": 50000}, "Web;"),
+            ("numeric reply", 443, {"src_port": 443, "dst_port": 50000}, "Web;"),
+            ("wildcard", "*", {"src_port": 12345, "dst_port": 8443}, "Web;"),
+            ("nonmatch", "443", {"src_port": 12345, "dst_port": 8443}, ""),
+        )
+
+        for name, rule_port, ports, expected in cases:
+            with self.subTest(name=name):
+                record = apply_tags(
+                    {**base_record, **ports},
+                    [],
+                    set(),
+                    [["Web", "*", "*", rule_port, "6"]],
+                    self.config,
+                    const.CONST_LINK_LOCAL_RANGE,
+                )
+                self.assertEqual(record["tags"], expected)
 
     def test_ipv6_metadata_roundtrips_and_enriches_without_overflow(self):
         network = ipaddress.ip_network("2001:db8::/32")

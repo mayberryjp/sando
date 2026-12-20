@@ -421,25 +421,23 @@ class DHCPServer:
         return None
 
     def _resolve_scope(self, giaddr, offered_ip):
-        """
-        Select scope strictly by giaddr (relay) or offered_ip. No fallback.
-        """
+        """Resolve the relay's scope and require the offered IP to belong to it."""
 
         def ip_in_cidr(ip_str, cidr_str):
             try:
                 return ipaddress.ip_address(ip_str) in ipaddress.ip_network(
                     cidr_str, strict=False
                 )
-            except Exception:
+            except (TypeError, ValueError):
                 return False
 
-        # Prefer giaddr match
-        for scope in self.scopes:
-            cidr = scope.get("cidr")
-            if giaddr and giaddr != "0.0.0.0" and cidr and ip_in_cidr(giaddr, cidr):
-                return scope
+        if giaddr and giaddr != "0.0.0.0":
+            for scope in self.scopes:
+                cidr = scope.get("cidr")
+                if cidr and ip_in_cidr(giaddr, cidr):
+                    return scope if ip_in_cidr(offered_ip, cidr) else None
+            return None
 
-        # Otherwise use offered IP
         for scope in self.scopes:
             cidr = scope.get("cidr")
             if cidr and offered_ip and ip_in_cidr(offered_ip, cidr):
@@ -666,6 +664,20 @@ class DHCPServer:
 
         log_info(self.logger, f"[INFO] DHCP REQUEST from {mac} for {requested_ip}")
 
+        server_identifier = packet["options"].get(DHCP_OPTION_SERVER_ID)
+        if (
+            server_identifier
+            and self._bytes_to_ip(server_identifier) != self.server_ip
+        ):
+            log_info(
+                self.logger,
+                "[INFO] Ignoring DHCP REQUEST selecting another server",
+            )
+            self._record_event(
+                "request_ignored", packet, addr, "Another DHCP server was selected"
+            )
+            return
+
         assigned_ip = self._get_registered_ip(mac, packet)
         if not assigned_ip:
             log_warn(
@@ -707,11 +719,22 @@ class DHCPServer:
 
         scope = self._resolve_scope(packet["giaddr"], assigned_ip)
         if not scope:
+            reason = "No matching scope for relay and requested IP"
             log_warn(
                 self.logger,
-                f"[WARN] No matching scope for giaddr={packet['giaddr']} ip={assigned_ip}; dropping REQUEST",
+                f"[WARN] No matching scope for giaddr={packet['giaddr']} ip={assigned_ip}; sending NAK",
             )
-            self._record_event("request_ignored", packet, addr, "No matching scope")
+            nak = self._build_dhcp_packet(DHCP_NAK, packet, "0.0.0.0", None)
+            try:
+                dest_addr = (
+                    (packet["giaddr"], 67)
+                    if packet["giaddr"] != "0.0.0.0"
+                    else ("255.255.255.255", 68)
+                )
+                self._send_reply(nak, dest_addr, reason)
+                log_info(self.logger, f"[INFO] Sent DHCP NAK to {dest_addr}")
+            except OSError as e:
+                log_error(self.logger, f"[ERROR] Failed to send NAK: {e}")
             return
 
         ack = self._build_dhcp_packet(DHCP_ACK, packet, assigned_ip, scope)

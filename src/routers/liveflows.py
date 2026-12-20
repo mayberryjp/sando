@@ -31,6 +31,11 @@ def setup_liveflows_routes(app):
                 _MAX_SNAPSHOT_LIMIT,
             )
             data = get_live_snapshot(limit=limit)
+            if data is None:
+                response.status = 500
+                return json.dumps(
+                    {"success": False, "error": "Failed to retrieve live flows"}
+                )
             response.content_type = "application/json"
             return json.dumps({"success": True, "data": data, "count": len(data)})
         except Exception as e:
@@ -56,6 +61,11 @@ def setup_liveflows_routes(app):
                 _MAX_SNAPSHOT_LIMIT,
             )
             data = get_flows_since(seconds=seconds, limit=limit)
+            if data is None:
+                response.status = 500
+                return json.dumps(
+                    {"success": False, "error": "Failed to retrieve live flows"}
+                )
             response.content_type = "application/json"
             return json.dumps({"success": True, "data": data, "count": len(data)})
         except Exception as e:
@@ -75,6 +85,11 @@ def setup_liveflows_routes(app):
         try:
             window = min(int(request.query.get("window", _DEFAULT_STATS_WINDOW)), 3600)
             data = get_live_stats(window_seconds=window)
+            if data is None:
+                response.status = 500
+                return json.dumps(
+                    {"success": False, "error": "Failed to retrieve live-flow stats"}
+                )
             response.content_type = "application/json"
             return json.dumps({"success": True, "data": data})
         except Exception as e:

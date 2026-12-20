@@ -8,7 +8,7 @@ import struct
 import threading
 import time
 from datetime import datetime
-from queue import Empty, Queue
+from queue import Empty, Full, Queue
 
 from src.const import CONST_LINK_LOCAL_RANGE
 from src.database.configuration import (
@@ -26,12 +26,75 @@ from src.utils.network import get_broadcast_addresses
 from src.utils.tags import apply_tags
 
 
+DEFAULT_COLLECTOR_BACKLOG_MAX = int(os.getenv("COLLECTOR_BACKLOG_MAX", "10000"))
+DEFAULT_COLLECTOR_BATCH_SIZE = int(os.getenv("COLLECTOR_BATCH_SIZE", "1000"))
+collector_drop_metrics = {}
+collector_dropped_packets = collector_drop_metrics
+
+
+def get_collector_drop_metrics(name=None):
+    if name is not None:
+        return int(collector_drop_metrics.get(name, 0))
+    return dict(collector_drop_metrics)
+
+
+def _positive_int(value, default):
+    try:
+        parsed = int(value)
+        return parsed if parsed > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def get_collector_limits(config_dict):
+    backlog_limit = DEFAULT_COLLECTOR_BACKLOG_MAX
+    for key in (
+        "CollectorBacklogMax",
+        "CollectorQueueMax",
+        "CollectorBacklogLimit",
+        "FlowCollectorBacklogMax",
+        "FlowCollectorMaxQueue",
+        "FlowCollectorMaxBacklog",
+    ):
+        if config_dict.get(key) is not None:
+            backlog_limit = _positive_int(
+                config_dict.get(key),
+                DEFAULT_COLLECTOR_BACKLOG_MAX,
+            )
+            break
+    batch_size = DEFAULT_COLLECTOR_BATCH_SIZE
+    for key in (
+        "CollectorBatchSize",
+        "CollectorBatchMax",
+        "CollectorBatchLimit",
+        "FlowCollectorBatchSize",
+        "FlowCollectorMaxBatch",
+    ):
+        if config_dict.get(key) is not None:
+            batch_size = _positive_int(
+                config_dict.get(key),
+                DEFAULT_COLLECTOR_BATCH_SIZE,
+            )
+            break
+    batch_size = min(batch_size, backlog_limit)
+    return backlog_limit, batch_size
+
+
 def collect_flow_packets(listener, packet_queue, stop_event, name, receiver_failed):
     logger = logging.getLogger(__name__)
     while not stop_event.is_set():
         try:
             data, addr = listener.recvfrom(65535)
-            packet_queue.put((data, addr, time.time()))
+            try:
+                packet_queue.put_nowait((data, addr, time.time()))
+            except Full:
+                collector_drop_metrics[name] = (
+                    collector_drop_metrics.get(name, 0) + 1
+                )
+                log_warn(
+                    logger,
+                    f"[WARN] {name} collector backlog full; dropped incoming datagram",
+                )
         except socket.timeout:
             continue
         except OSError as exc:
@@ -185,8 +248,11 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
         log_error(logger, f"[ERROR] {name} post-persistence updates failed: {exc}")
 
 
-def drain_flow_packets(packet_queue):
-    for _ in range(packet_queue.qsize()):
+def drain_flow_packets(packet_queue, max_packets=None):
+    packet_count = packet_queue.qsize()
+    if max_packets is not None:
+        packet_count = min(packet_count, max_packets)
+    for _ in range(packet_count):
         try:
             yield packet_queue.get_nowait()
         except Empty:
@@ -207,11 +273,18 @@ def process_flow_packets(packet_queue, parse_packet, name, source, stop_event):
             interval = int(config_dict.get("CollectorProcessingInterval", 60))
             if interval <= 0:
                 raise ValueError("CollectorProcessingInterval must be positive")
+            backlog_limit, batch_size = get_collector_limits(config_dict)
+            packet_queue.maxsize = max(
+                1,
+                backlog_limit - batch_size,
+            )
             ignorelist = get_ignorelist()
             if ignorelist is None:
                 raise sqlite3.OperationalError("Ignorelist is unavailable")
             if pending_packets is None:
-                pending_packets = list(drain_flow_packets(packet_queue))
+                pending_packets = list(
+                    drain_flow_packets(packet_queue, max_packets=batch_size)
+                )
             packet_indices = iter(range(len(pending_packets)))
 
             def pending_parser(*packet):

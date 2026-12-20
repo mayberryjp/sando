@@ -788,6 +788,39 @@ class SyntheticTests(unittest.TestCase):
             self.query("synthetics", "SELECT SUM(processed) FROM synthetics"), [(1,)]
         )
 
+    def test_historical_stages_run_once_for_empty_real_and_synthetic_batches(self):
+        self.config.update(
+            OfflineHostDetection=1,
+            BandwidthAnomalyDetection=1,
+            DeadConnectionDetection=1,
+        )
+        self.configure()
+
+        calls = []
+        with patch(
+            "src.utils.detections.detect_offline_hosts",
+            side_effect=lambda config: calls.append("offline"),
+        ), patch(
+            "src.utils.detections.detect_bandwidth_anomaly",
+            side_effect=lambda config: calls.append("bandwidth"),
+        ), patch(
+            "src.utils.detections.detect_dead_connections",
+            side_effect=lambda config: calls.append("dead"),
+        ):
+            process_data()
+            self.assertEqual(calls, ["offline", "bandwidth", "dead"])
+
+            calls.clear()
+            _, packet = self.register()
+            self.ingest("netflow", packet)
+            process_data()
+            self.assertEqual(calls, ["offline", "bandwidth", "dead"])
+
+            calls.clear()
+            self.register(record={**self.record, "src_port": 51001})
+            process_data()
+            self.assertEqual(calls, ["offline", "bandwidth", "dead"])
+
     def test_worker_schedule_ten_per_minute_protocol_toggles_and_watchdog(self):
         class ClockEvent:
             def __init__(self):

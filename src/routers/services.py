@@ -33,6 +33,10 @@ def setup_services_routes(app):
             # Get service information for the port
             services = get_services_by_port(port_number)
 
+            if services is None:
+                response.status = 500
+                return {"error": "Failed to retrieve services"}
+
             if not services:
                 log_info(logger, f"[INFO] No services found for port {port_number}")
                 return json.dumps({})

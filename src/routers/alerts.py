@@ -176,8 +176,8 @@ def setup_alerts_routes(app):
                         "id": alert.get("id"),
                         "ip_address": alert.get("ip_address"),
                         "category": alert.get("category"),
-                        "alert_enrichment_1": alert.get("enrichment_1"),
-                        "alert_enrichment_2": alert.get("enrichment_2"),
+                        "alert_enrichment_1": alert.get("alert_enrichment_1"),
+                        "alert_enrichment_2": alert.get("alert_enrichment_2"),
                         "times_seen": alert.get("times_seen"),
                         "first_seen": alert.get("first_seen"),
                         "last_seen": alert.get("last_seen"),
@@ -207,7 +207,13 @@ def setup_alerts_routes(app):
             acknowledged = data.get("acknowledged")
 
             try:
-                update_alert_acknowledgment(id, acknowledged)
+                updated = update_alert_acknowledgment(id, acknowledged)
+                if updated is None:
+                    response.status = 500
+                    return {"error": "Failed to update alert"}
+                if not updated:
+                    response.status = 404
+                    return {"error": f"No alert found with ID {id}"}
 
                 response.content_type = "application/json"
                 log_info(logger, f"Updated alert: {id}")
@@ -230,7 +236,13 @@ def setup_alerts_routes(app):
         """
         logger = logging.getLogger(__name__)
 
-        delete_alert_database(id)
+        deleted = delete_alert_database(id)
+        if deleted is None:
+            response.status = 500
+            return {"error": "Failed to delete alert"}
+        if not deleted:
+            response.status = 404
+            return {"error": f"No alert found with ID {id}"}
 
         response.content_type = "application/json"
         log_info(logger, f"[INFO] Deleted alert with ID: {id}")

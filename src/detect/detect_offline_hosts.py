@@ -3,7 +3,7 @@ import logging
 from src.database.localhosts import get_localhosts_all
 from src.database.trafficstats import get_all_ips_traffic_status
 from src.notifications.core import handle_alert
-from src.utils.locallogging import log_info
+from src.utils.locallogging import log_error, log_info
 
 
 def detect_offline_hosts(config_dict):
@@ -19,6 +19,9 @@ def detect_offline_hosts(config_dict):
         return
 
     ip_traffic_status = get_all_ips_traffic_status()
+    if ip_traffic_status is None:
+        log_error(logger, "[ERROR] Failed to load traffic status for offline detection")
+        return
 
     for host in localhosts:
         ip_address = host.get("ip_address")

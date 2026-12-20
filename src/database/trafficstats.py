@@ -133,6 +133,7 @@ def get_all_ips_traffic_status():
     Returns:
         dict: A dictionary with IP addresses as keys and traffic status as boolean values.
               True if the IP had traffic in the last 100 hours, False otherwise.
+              Returns None if a required database query fails.
     """
     logger = logging.getLogger(__name__)
     ip_traffic_status = {}
@@ -142,7 +143,7 @@ def get_all_ips_traffic_status():
         conn_localhosts = connect_to_db("localhosts")
         if not conn_localhosts:
             log_error(logger, "[ERROR] Unable to connect to localhosts database.")
-            return ip_traffic_status
+            return None
 
         cursor_localhosts = conn_localhosts.cursor()
         cursor_localhosts.execute("SELECT DISTINCT ip_address FROM localhosts")
@@ -153,7 +154,7 @@ def get_all_ips_traffic_status():
         conn_trafficstats = connect_to_db("trafficstats")
         if not conn_trafficstats:
             log_error(logger, "[ERROR] Unable to connect to trafficstats database.")
-            return ip_traffic_status
+            return None
 
         cursor_trafficstats = conn_trafficstats.cursor()
         recent_traffic_query = """
@@ -177,10 +178,10 @@ def get_all_ips_traffic_status():
 
     except sqlite3.Error as e:
         log_error(logger, f"[ERROR] Database error retrieving IP traffic status: {e}")
-        return ip_traffic_status
+        return None
     except Exception as e:
         log_error(logger, f"[ERROR] Unexpected error retrieving IP traffic status: {e}")
-        return ip_traffic_status
+        return None
 
 
 def get_traffic_stats_for_ip(ip_address, hours=100):

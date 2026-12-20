@@ -26,12 +26,21 @@ def calculate_update_threat_scores():
 
     # Get all localhosts
     localhosts = get_localhosts()
+    if localhosts is None:
+        raise RuntimeError("Unable to retrieve local hosts for threat scoring")
     if not localhosts:
         log_warn(logger, "[WARN] No localhosts found in database for threat scoring")
         return {}
 
     # Get alert summaries for each IP using existing summarize_alerts_by_ip function
     alerts_summary = summarize_alerts_by_ip_last_seen()
+    if alerts_summary is None or "error" in alerts_summary:
+        error = (
+            alerts_summary.get("error", "Alert summary unavailable")
+            if isinstance(alerts_summary, dict)
+            else "Alert summary unavailable"
+        )
+        raise RuntimeError(f"Unable to retrieve alert summaries: {error}")
 
     # Process the alert summary to get total counts per IP
     alert_counts = {}
@@ -46,65 +55,38 @@ def calculate_update_threat_scores():
 
     # Get traffic status for all IPs
     traffic_status = get_all_ips_traffic_status()  # Returns {ip: True/False}
+    if traffic_status is None:
+        raise RuntimeError("Unable to retrieve traffic status for threat scoring")
 
     for ip_address in localhosts:
         if not ip_address:
             continue
-        try:
-            # Set threat_score to -1 if no traffic
-            if not traffic_status.get(ip_address, False):
-                threat_score = -1
-                log_info(
-                    logger,
-                    f"[INFO] No traffic for {ip_address}, setting threat score to -1",
-                )
-                success = update_localhost_threat_score(ip_address, threat_score)
-                if success:
-                    log_info(
-                        logger,
-                        f"[INFO] Updated threat score for {ip_address}: {threat_score} (no traffic)",
-                    )
-                else:
-                    log_error(
-                        logger,
-                        f"[ERROR] Failed to update threat score for {ip_address}",
-                    )
-                results[ip_address] = threat_score
-                continue  # Skip to next IP
-
-            # Get alert count for this IP
+        if not traffic_status.get(ip_address, False):
+            threat_score = -1
+            log_info(
+                logger,
+                f"[INFO] No traffic for {ip_address}, setting threat score to -1",
+            )
+        else:
             alert_count = alert_counts.get(ip_address, 0)
-
-            # Calculate threat score (0-100 scale)
             if alert_count == 0:
                 threat_score = 0
+            elif alert_count < 5:
+                threat_score = min(10 * alert_count, 100)
+            elif alert_count < 20:
+                threat_score = min(40 + (alert_count - 5) * 2, 100)
             else:
-                if alert_count < 5:
-                    threat_score = min(10 * alert_count, 100)
-                elif alert_count < 20:
-                    threat_score = min(40 + (alert_count - 5) * 2, 100)
-                else:
-                    threat_score = min(70 + (alert_count - 20) * 0.5, 100)
+                threat_score = min(70 + (alert_count - 20) * 0.5, 100)
             threat_score = round(threat_score)
             log_info(
                 logger,
                 f"[DEBUG] Calculated threat score for {ip_address}: {threat_score} (based on {alert_count} alerts)",
             )
 
-            success = update_localhost_threat_score(ip_address, threat_score)
-            if success:
-                log_info(
-                    logger,
-                    f"[INFO] Updated threat score for {ip_address}: {threat_score} (based on {alert_count} alerts)",
-                )
-            else:
-                log_error(
-                    logger, f"[ERROR] Failed to update threat score for {ip_address}"
-                )
-            results[ip_address] = threat_score
-
-        except Exception as e:
-            log_error(logger, f"[ERROR] Error calculating threat score: {e}")
+        if update_localhost_threat_score(ip_address, threat_score) is not True:
+            log_error(logger, f"[ERROR] Failed to update threat score for {ip_address}")
+            raise RuntimeError(f"Failed to persist threat score for {ip_address}")
+        results[ip_address] = threat_score
 
     log_info(logger, f"[INFO] Completed threat score updates for {len(results)} hosts")
     return results

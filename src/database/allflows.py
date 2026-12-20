@@ -520,7 +520,7 @@ def apply_ignorelist_entry(ignorelist_id, src_ip, dst_ip, dst_port, protocol):
         protocol (str): Protocol (e.g., 'tcp', 'udp', supports * wildcard)
 
     Returns:
-        int: flows_updated - Count of affected flows
+        int | None: Number of updated flows, or None if persistence failed.
     """
     logger = logging.getLogger(__name__)
     flows_updated = 0
@@ -533,7 +533,7 @@ def apply_ignorelist_entry(ignorelist_id, src_ip, dst_ip, dst_port, protocol):
         conn_flows = connect_to_db("allflows")
         if not conn_flows:
             log_error(logger, "[ERROR] Unable to connect to allflows database.")
-            return 0
+            return None
 
         cursor_flows = conn_flows.cursor()
 
@@ -575,13 +575,13 @@ def apply_ignorelist_entry(ignorelist_id, src_ip, dst_ip, dst_port, protocol):
             logger,
             f"[ERROR] Database error while applying ignorelist entry {ignorelist_id}: {e}",
         )
-        return 0
+        return None
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while applying ignorelist entry {ignorelist_id}: {e}",
         )
-        return 0
+        return None
     finally:
         if "conn_flows" in locals() and conn_flows:
             disconnect_from_db(conn_flows)

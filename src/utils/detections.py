@@ -37,6 +37,17 @@ from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.synthetic_context import synthetic_execution
 
 
+def run_historical_detectors(config_dict):
+    """Run state-based historical detectors once without synthetic-flow history."""
+    for key, detector in (
+        ("OfflineHostDetection", detect_offline_hosts),
+        ("BandwidthAnomalyDetection", detect_bandwidth_anomaly),
+        ("DeadConnectionDetection", detect_dead_connections),
+    ):
+        if int(config_dict.get(key, 0)) > 0:
+            detector(config_dict)
+
+
 def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
     """One stage runner for real and isolated synthetic execution."""
 
@@ -44,10 +55,7 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
         return int(config_dict.get(key, 0)) > 0
 
     if not synthetic:
-        if enabled("OfflineHostDetection"):
-            detect_offline_hosts(config_dict)
-        if enabled("BandwidthAnomalyDetection"):
-            detect_bandwidth_anomaly(config_dict)
+        run_historical_detectors(config_dict)
 
     enrichment = {} if enrichment is None else enrichment
     for key, loader in (
@@ -91,7 +99,6 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
         ("IncorrectAuthoritativeDnsDetection", detect_incorrect_authoritative_dns),
         ("IncorrectNtpStratumDetection", detect_incorrect_ntp_stratum),
         ("GeolocationFlowsDetection", detect_geolocation_flows),
-        ("DeadConnectionDetection", detect_dead_connections),
         ("ReputationListDetection", detect_reputation_flows),
         ("VpnTrafficDetection", detect_vpn_traffic),
         ("HighRiskPortDetection", detect_high_risk_ports),
@@ -105,11 +112,7 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
     for key, detector in stages:
         if not enabled(key):
             continue
-        if key == "DeadConnectionDetection":
-            if not synthetic:
-                detector(config_dict)
-            continue
-        elif key == "GeolocationFlowsDetection":
+        if key == "GeolocationFlowsDetection":
             result = detector(filtered_rows, config_dict, geolocation_data)
         elif key == "ReputationListDetection":
             result = detector(filtered_rows, config_dict, reputation_data)
@@ -138,15 +141,10 @@ def process_data():
             update_all_flows(real_rows, config_dict)
             update_traffic_stats(real_rows, config_dict)
             run_detectors(real_rows, config_dict)
-        elif synthetic_rows:
-            # Historical detectors still execute against real state, never synthetic history.
-            for key, detector in (
-                ("OfflineHostDetection", detect_offline_hosts),
-                ("BandwidthAnomalyDetection", detect_bandwidth_anomaly),
-                ("DeadConnectionDetection", detect_dead_connections),
-            ):
-                if int(config_dict.get(key, 0)) > 0:
-                    detector(config_dict)
+        else:
+            # Historical state is checked even when the pending batch is empty
+            # or contains only synthetic probes.
+            run_historical_detectors(config_dict)
     except (
         sqlite3.Error,
         ValueError,

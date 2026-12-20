@@ -114,7 +114,7 @@ def get_live_snapshot(limit=200):
         return _enrich_flows(_rows_to_dicts(cursor.fetchall()))
     except Exception as e:
         log_error(logger, f"[ERROR] get_live_snapshot failed: {e}")
-        return []
+        return None
     finally:
         if conn:
             disconnect_from_db(conn)
@@ -137,7 +137,7 @@ def get_flows_since(seconds=60, limit=500):
         return _enrich_flows(_rows_to_dicts(cursor.fetchall()))
     except Exception as e:
         log_error(logger, f"[ERROR] get_flows_since failed: {e}")
-        return []
+        return None
     finally:
         if conn:
             disconnect_from_db(conn)
@@ -219,7 +219,7 @@ def get_live_stats(window_seconds=60):
         }
     except Exception as e:
         log_error(logger, f"[ERROR] get_live_stats failed: {e}")
-        return {}
+        return None
     finally:
         if conn:
             disconnect_from_db(conn)

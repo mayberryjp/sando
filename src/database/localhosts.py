@@ -226,14 +226,14 @@ def get_localhosts():
     Retrieve all local hosts from the localhosts database.
 
     Returns:
-        set: A set of IP addresses from the localhosts database, or an empty set if an error occurs.
+        set | None: IP addresses, or None if the database is unavailable.
     """
     logger = logging.getLogger(__name__)
     conn = connect_to_db("localhosts")
 
     if not conn:
         log_error(logger, "[ERROR] Unable to connect to localhosts database")
-        return set()
+        return None
 
     try:
         cursor = conn.cursor()
@@ -249,7 +249,7 @@ def get_localhosts():
 
     except sqlite3.Error as e:
         log_error(logger, f"[ERROR] Failed to retrieve local hosts: {e}")
-        return set()
+        return None
     finally:
         disconnect_from_db(conn)
 
@@ -517,7 +517,8 @@ def delete_localhost_database(ip_address):
         ip_address (str): The IP address of the localhost to delete
 
     Returns:
-        bool: True if the deletion was successful, False otherwise
+        bool | None: True if all deletions succeeded, False if the host was not found,
+            or None if any database operation failed.
     """
     logger = logging.getLogger(__name__)
 
@@ -526,7 +527,7 @@ def delete_localhost_database(ip_address):
         conn = connect_to_db("localhosts")
         if not conn:
             log_error(logger, "[ERROR] Unable to connect to localhosts database.")
-            return False
+            return None
 
         cursor = conn.cursor()
 
@@ -557,18 +558,25 @@ def delete_localhost_database(ip_address):
 
         # Delete related alerts
         conn_alerts = connect_to_db("alerts")
-        if conn_alerts:
+        if not conn_alerts:
+            log_error(logger, "[ERROR] Unable to connect to alerts database.")
+            return None
+        try:
             cursor_alerts = conn_alerts.cursor()
             cursor_alerts.execute(
                 "DELETE FROM alerts WHERE ip_address = ?", (ip_address,)
             )
             conn_alerts.commit()
             log_info(logger, f"[INFO] Deleted alerts for IP: {ip_address}")
+        finally:
             disconnect_from_db(conn_alerts)
 
         # Delete related flows from allflows where src_ip or dst_ip matches
         conn_flows = connect_to_db("allflows")
-        if conn_flows:
+        if not conn_flows:
+            log_error(logger, "[ERROR] Unable to connect to allflows database.")
+            return None
+        try:
             cursor_flows = conn_flows.cursor()
             cursor_flows.execute(
                 "DELETE FROM allflows WHERE src_ip = ? OR dst_ip = ?",
@@ -576,10 +584,14 @@ def delete_localhost_database(ip_address):
             )
             conn_flows.commit()
             log_info(logger, f"[INFO] Deleted flows from allflows for IP: {ip_address}")
+        finally:
             disconnect_from_db(conn_flows)
 
         conn_flows = connect_to_db("dnsqueries")
-        if conn_flows:
+        if not conn_flows:
+            log_error(logger, "[ERROR] Unable to connect to dnsqueries database.")
+            return None
+        try:
             cursor_flows = conn_flows.cursor()
             cursor_flows.execute(
                 "DELETE FROM dnsqueries WHERE client_ip = ?", (ip_address,)
@@ -589,6 +601,7 @@ def delete_localhost_database(ip_address):
                 logger,
                 f"[INFO] Deleted dns queries from dnsqueries for IP: {ip_address}",
             )
+        finally:
             disconnect_from_db(conn_flows)
 
         return localhost_deleted
@@ -597,13 +610,13 @@ def delete_localhost_database(ip_address):
         log_error(
             logger, f"[ERROR] Database error while deleting localhost {ip_address}: {e}"
         )
-        return False
+        return None
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while deleting localhost {ip_address}: {e}",
         )
-        return False
+        return None
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)
@@ -612,13 +625,14 @@ def delete_localhost_database(ip_address):
 def update_localhost_threat_score(identifier, threat_score):
     """
     Update the threat score for a localhost in the database by IP address or MAC address.
+    Returns True on update, False when the host does not exist, or None on failure.
     """
     logger = logging.getLogger(__name__)
     try:
         conn = connect_to_db("localhosts")
         if not conn:
             log_error(logger, "[ERROR] Unable to connect to localhosts database.")
-            return False
+            return None
 
         cursor = conn.cursor()
         # First check if the localhost exists
@@ -654,13 +668,13 @@ def update_localhost_threat_score(identifier, threat_score):
             logger,
             f"[ERROR] Database error while updating threat score for {identifier}: {e}",
         )
-        return False
+        return None
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while updating threat score for {identifier}: {e}",
         )
-        return False
+        return None
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)
@@ -787,13 +801,15 @@ def update_localhost_alerts_enabled(identifier, alerts_enabled):
 def update_localhost_alert_if_offline(identifier, alert_if_offline):
     """
     Update the alert_if_offline flag for a localhost in the database by IP address or MAC address.
+
+    Returns True on update, False when the host does not exist, or None on failure.
     """
     logger = logging.getLogger(__name__)
     try:
         conn = connect_to_db("localhosts")
         if not conn:
             log_error(logger, "[ERROR] Unable to connect to localhosts database.")
-            return False
+            return None
 
         cursor = conn.cursor()
         cursor.execute(
@@ -830,13 +846,13 @@ def update_localhost_alert_if_offline(identifier, alert_if_offline):
             logger,
             f"[ERROR] Database error while updating alert_if_offline for {identifier}: {e}",
         )
-        return False
+        return None
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while updating alert_if_offline for {identifier}: {e}",
         )
-        return False
+        return None
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)
@@ -1143,14 +1159,14 @@ def update_localhost_ip6_address(identifier, ip6_address):
         ip6_address (str): The IPv6 address to store, or None to clear it.
 
     Returns:
-        bool: True if the update was successful, False otherwise.
+        bool | None: True if updated, False if the host is missing, or None on failure.
     """
     logger = logging.getLogger(__name__)
     try:
         conn = connect_to_db("localhosts")
         if not conn:
             log_error(logger, "[ERROR] Unable to connect to localhosts database.")
-            return False
+            return None
 
         cursor = conn.cursor()
         cursor.execute(
@@ -1184,13 +1200,13 @@ def update_localhost_ip6_address(identifier, ip6_address):
             logger,
             f"[ERROR] Database error while updating ip6_address for {identifier}: {e}",
         )
-        return False
+        return None
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while updating ip6_address for {identifier}: {e}",
         )
-        return False
+        return None
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)
@@ -1206,14 +1222,14 @@ def update_localhost_domain_name(identifier, domain_name):
             or None to clear it.
 
     Returns:
-        bool: True if the update was successful, False otherwise.
+        bool | None: True if updated, False if the host is missing, or None on failure.
     """
     logger = logging.getLogger(__name__)
     try:
         conn = connect_to_db("localhosts")
         if not conn:
             log_error(logger, "[ERROR] Unable to connect to localhosts database.")
-            return False
+            return None
 
         cursor = conn.cursor()
         cursor.execute(
@@ -1247,13 +1263,13 @@ def update_localhost_domain_name(identifier, domain_name):
             logger,
             f"[ERROR] Database error while updating domain_name for {identifier}: {e}",
         )
-        return False
+        return None
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while updating domain_name for {identifier}: {e}",
         )
-        return False
+        return None
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)

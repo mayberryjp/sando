@@ -185,6 +185,9 @@ def upload_all_client_definitions():
     try:
         # Get IPs as a set from get_localhosts()
         ip_addresses = get_localhosts()
+        if ip_addresses is None:
+            log_error(logger, "[ERROR] Failed to load local hosts for client upload")
+            return False
         success_count = 0
         error_count = 0
 
