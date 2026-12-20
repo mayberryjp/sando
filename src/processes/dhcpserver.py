@@ -665,10 +665,7 @@ class DHCPServer:
         log_info(self.logger, f"[INFO] DHCP REQUEST from {mac} for {requested_ip}")
 
         server_identifier = packet["options"].get(DHCP_OPTION_SERVER_ID)
-        if (
-            server_identifier
-            and self._bytes_to_ip(server_identifier) != self.server_ip
-        ):
+        if server_identifier and self._bytes_to_ip(server_identifier) != self.server_ip:
             log_info(
                 self.logger,
                 "[INFO] Ignoring DHCP REQUEST selecting another server",

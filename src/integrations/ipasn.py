@@ -48,6 +48,7 @@ def _download_with_resume(url, dest_path, logger):
 
     total_size = None
     etag = ""
+    last_error = None
     for attempt in range(1, ASN_DOWNLOAD_MAX_ATTEMPTS + 1):
         offset = os.path.getsize(dest_path) if os.path.exists(dest_path) else 0
         headers = {"Range": f"bytes={offset}-"} if offset else {}
@@ -94,6 +95,7 @@ def _download_with_resume(url, dest_path, logger):
             return etag
 
         except (requests.exceptions.RequestException, OSError) as e:
+            last_error = e
             log_warn(
                 logger,
                 f"[WARN] ASN download attempt {attempt}/{ASN_DOWNLOAD_MAX_ATTEMPTS} interrupted: {e}",
@@ -102,7 +104,8 @@ def _download_with_resume(url, dest_path, logger):
 
     log_error(
         logger,
-        f"[ERROR] Giving up on ASN database download after {ASN_DOWNLOAD_MAX_ATTEMPTS} attempts.",
+        "[ERROR] Giving up on ASN database download after "
+        f"{ASN_DOWNLOAD_MAX_ATTEMPTS} attempts. Last error: {last_error}",
     )
     return None
 

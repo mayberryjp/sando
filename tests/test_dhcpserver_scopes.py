@@ -74,13 +74,9 @@ class DHCPRelayScopeTests(unittest.TestCase):
         for server_identifier in (None, "198.51.100.2"):
             with self.subTest(server_identifier=server_identifier):
                 self.server.sock.reset_mock()
-                options = {
-                    DHCP_OPTION_REQUESTED_IP: socket.inet_aton("192.0.2.10")
-                }
+                options = {DHCP_OPTION_REQUESTED_IP: socket.inet_aton("192.0.2.10")}
                 if server_identifier:
-                    options[DHCP_OPTION_SERVER_ID] = socket.inet_aton(
-                        server_identifier
-                    )
+                    options[DHCP_OPTION_SERVER_ID] = socket.inet_aton(server_identifier)
 
                 self.server._handle_request(
                     self.make_packet("198.51.100.1", options),
@@ -119,15 +115,11 @@ class DHCPRelayScopeTests(unittest.TestCase):
             offer["options"][DHCP_OPTION_MESSAGE_TYPE], bytes([DHCP_OFFER])
         )
         self.assertEqual(offer["yiaddr"], "198.51.100.10")
-        self.assertEqual(
-            socket.inet_ntoa(offer["options"][DHCP_OPTION_ROUTER]), relay
-        )
+        self.assertEqual(socket.inet_ntoa(offer["options"][DHCP_OPTION_ROUTER]), relay)
         self.assertEqual(destination, (relay, 67))
 
         self.server.sock.reset_mock()
-        request_options = {
-            DHCP_OPTION_REQUESTED_IP: socket.inet_aton("198.51.100.10")
-        }
+        request_options = {DHCP_OPTION_REQUESTED_IP: socket.inet_aton("198.51.100.10")}
         self.server._handle_request(
             self.make_packet(relay, request_options), ("192.0.2.5", 68)
         )

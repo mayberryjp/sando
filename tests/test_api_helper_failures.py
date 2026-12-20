@@ -212,7 +212,11 @@ class ApiHelperFailureTests(unittest.TestCase):
             ), dependencies[0], dependencies[1], patch(
                 "src.integrations.threatscore.get_all_ips_traffic_status",
                 return_value={"host": active},
-            ), dependencies[2], self.assertRaises(RuntimeError):
+            ), dependencies[
+                2
+            ], self.assertRaises(
+                RuntimeError
+            ):
                 calculate_update_threat_scores()
 
 

@@ -23,7 +23,7 @@ from src.utils.client import (
     upload_configuration,
     upload_database_metrics,
 )
-from src.utils.locallogging import log_error, log_info
+from src.utils.locallogging import log_error, log_info, log_warn
 
 if IS_CONTAINER:
     REINITIALIZE_DB = os.getenv("REINITIALIZE_DB", CONST_REINITIALIZE_DB)
@@ -159,7 +159,7 @@ def main():
                 if create_asn_database():
                     log_info(logger, "[INFO] IP2ASN update finished.")
                 else:
-                    log_error(logger, "[ERROR] IP2ASN update failed.")
+                    log_warn(logger, "[WARN] IP2ASN update failed.")
         except Exception as e:
             log_error(logger, f"[ERROR] Error during data fetch: {e}")
 
@@ -169,7 +169,7 @@ def main():
                 if update_tor_nodes(config_dict):
                     log_info(logger, "[INFO] Tor node list update finished.")
                 else:
-                    log_error(logger, "[ERROR] Tor node list update failed.")
+                    log_warn(logger, "[WARN] Tor node list update failed.")
         except Exception as e:
             log_error(logger, f"[ERROR] Error during data fetch: {e}")
 
@@ -179,7 +179,7 @@ def main():
                 if import_reputation_list(config_dict):
                     log_info(logger, "[INFO] Reputation list update finished.")
                 else:
-                    log_error(logger, "[ERROR] Reputation list update failed.")
+                    log_warn(logger, "[WARN] Reputation list update failed.")
         except Exception as e:
             log_error(logger, f"[ERROR] Error during data fetch: {e}")
 
@@ -189,7 +189,7 @@ def main():
                 if create_services_db():
                     log_info(logger, "[INFO] Services list download finished.")
                 else:
-                    log_error(logger, "[ERROR] Services list update failed.")
+                    log_warn(logger, "[WARN] Services list update failed.")
         except Exception as e:
             log_error(logger, f"[ERROR] Error during data fetch: {e}")
 
@@ -198,7 +198,7 @@ def main():
         if geolocation_result is True:
             log_info(logger, "[INFO] Geolocation update finished.")
         elif geolocation_result is False:
-            log_error(logger, "[ERROR] Geolocation update failed.")
+            log_warn(logger, "[WARN] Geolocation update failed.")
 
         log_info(logger, "[INFO] Creating DNS Key Value Pairs..")
         create_dns_key_value()

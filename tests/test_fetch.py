@@ -1,7 +1,11 @@
+import logging
+import os
+import tempfile
 import unittest
 from contextlib import ExitStack
 from unittest.mock import call, patch
 
+from src.integrations import ipasn
 from src.processes import fetch
 
 
@@ -107,10 +111,10 @@ class ReferenceFetchTests(unittest.TestCase):
             ):
                 stack.enter_context(patch.object(fetch, name, return_value=False))
             info = stack.enter_context(patch.object(fetch, "log_info"))
-            error = stack.enter_context(patch.object(fetch, "log_error"))
+            warn = stack.enter_context(patch.object(fetch, "log_warn"))
             with self.assertRaises(StopFetch):
                 fetch.main()
-        self.assertEqual(error.call_count, 5)
+        self.assertEqual(warn.call_count, 5)
         messages = [entry.args[1] for entry in info.call_args_list]
         for dataset in (
             "IP2ASN",
@@ -124,3 +128,30 @@ class ReferenceFetchTests(unittest.TestCase):
                     dataset in message and "finished" in message for message in messages
                 )
             )
+
+
+class AsnDownloadFailureTests(unittest.TestCase):
+    def test_final_error_includes_last_download_failure(self):
+        with tempfile.TemporaryDirectory() as temp_dir, ExitStack() as stack:
+            stack.enter_context(patch.object(ipasn, "ASN_DOWNLOAD_MAX_ATTEMPTS", 2))
+            stack.enter_context(
+                patch.object(
+                    ipasn.requests,
+                    "get",
+                    side_effect=ipasn.requests.ConnectionError(
+                        "DNS lookup timed out"
+                    ),
+                )
+            )
+            stack.enter_context(patch.object(ipasn.time, "sleep"))
+            stack.enter_context(patch.object(ipasn, "log_warn"))
+            log_error = stack.enter_context(patch.object(ipasn, "log_error"))
+            result = ipasn._download_with_resume(
+                "https://example.invalid/asn.zip",
+                os.path.join(temp_dir, "asn.zip"),
+                logging.getLogger(__name__),
+            )
+
+        self.assertIsNone(result)
+        log_error.assert_called_once()
+        self.assertIn("DNS lookup timed out", log_error.call_args.args[1])

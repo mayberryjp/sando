@@ -25,6 +25,7 @@ from src.database.synthetics import (
     delete_aged_synthetics,
     get_synthetic_stats,
     identify_probe,
+    identify_probes,
     send_registered_probe,
 )
 from src.notifications.core import handle_alert
@@ -516,6 +517,43 @@ class SyntheticTests(unittest.TestCase):
         )
         self.assertEqual(
             self.query("synthetics", "SELECT SUM(processed) FROM synthetics"), [(1,)]
+        )
+
+    def test_batch_probe_matching_preserves_exporter_and_datagram_order(self):
+        first_id, first_packet = self.register()
+        completed_id, completed_packet = self.register(
+            record={**self.record, "src_port": 51001}
+        )
+        self.assertTrue(complete_probe(completed_id))
+        real_packet = encode_probe("netflow", {**self.record, "src_port": 51002})
+        with patch(
+            "src.utils.flow_collector.identify_probes", wraps=identify_probes
+        ) as lookup:
+            process_flow_batch(
+                [
+                    (first_packet, ("127.0.0.1", 52000)),
+                    (first_packet, ("127.0.0.1", 52001)),
+                    (completed_packet, ("127.0.0.1", 52000)),
+                    (real_packet, ("127.0.0.1", 52000)),
+                ],
+                parse_netflow_v5_packet,
+                "netflow",
+                "netflow",
+                self.config,
+                [],
+            )
+        self.assertEqual(lookup.call_count, 2)
+        self.assertEqual(
+            self.query("newflows", "SELECT probe_id FROM synthetic_newflows"),
+            [(first_id,)],
+        )
+        self.assertEqual(
+            self.query("newflows", "SELECT src_port, packets FROM newflows ORDER BY src_port"),
+            [(51000, 3), (51002, 3)],
+        )
+        self.assertEqual(
+            self.query("senderstats", "SELECT packet_count, flow_count FROM senderstats"),
+            [(2, 2)],
         )
 
     def test_synthetic_does_not_contaminate_real_many_destination_aggregation(self):

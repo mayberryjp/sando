@@ -491,7 +491,9 @@ Add IPv6 CIDRs to `LocalNetworks` with `"ip_version": 6`. IPv6 multicast and lin
 
 IPv6 range integers are stored losslessly as fixed-width `v6:` hexadecimal text in SQLite and decoded by database helpers; existing IPv4 storage is unchanged. Explore's IPv4 numeric index columns are `NULL` for IPv6, while address text columns remain searchable and enrichment is retained.
 
-Both collectors use `CollectorProcessingInterval`, `WriteNewFlowsToCsv`, and the same tags/detections. When CSV output is enabled, NetFlow writes `/database/newflows.csv` and IPFIX writes `/database/ipfix_newflows.csv` to avoid competing headers. Shared totals are updated transactionally; `LastPackets`, `LastFlows`, and `LastBytes` sum the latest independent interval from each collector.
+Both collectors use `CollectorProcessingInterval`, `WriteNewFlowsToCsv`, and the same tags/detections. They drain queued batches continuously, briefly coalescing partial batches; while idle, they start early if a full batch accumulates, otherwise processing and idle metrics refresh at the configured interval. When CSV output is enabled, NetFlow writes `/database/newflows.csv` and IPFIX writes `/database/ipfix_newflows.csv` to avoid competing headers. Shared totals are updated transactionally; `LastPackets`, `LastFlows`, and `LastBytes` sum the latest completed batch from each collector, which can be shorter than the configured interval when traffic is heavy.
+
+Both collectors report application queue drops as errors, including the number of dropped datagrams. On Linux they also report socket receive-buffer drops using `SO_RXQ_OVFL`; these are detected only when a subsequent datagram is received. Drop reports are aggregated and rate-limited to avoid overloading the receiver. Socket drop monitoring is unavailable on other platforms and a warning is logged; failure to enable it on Linux is logged as an error. Error actions and optional cloud reports follow the normal error-logging settings.
 
 ### Synthetic end-to-end flow health
 
@@ -520,7 +522,8 @@ send can undercount that send; its durable preregistered identity still excludes
 the packet from real traffic.
 
 Identification requires the registered collector, exporter IP/source port and
-exact five-tuple, never a blanket IP exclusion. Internal provenance survives
+exact five-tuple, never a blanket IP exclusion. Probe identities are looked up
+once per exporter in each collector batch. Internal provenance survives
 the transient queue in a separate table without changing detector row layout
 or colliding with real aggregation. Probes traverse the same tagging, filtering
 and enabled flow-detector runner in an isolated context. They do not generate

@@ -52,7 +52,9 @@ def send_telegram_message(message, flow, local_ip=None, local_description=None):
         )
         formatted_message = header + enriched_message
 
-        url = f"https://api.telegram.org/bot{config_dict['TelegramBotToken']}/sendMessage"
+        url = (
+            f"https://api.telegram.org/bot{config_dict['TelegramBotToken']}/sendMessage"
+        )
         payload = {
             "chat_id": config_dict["TelegramChatId"],
             "text": formatted_message,
@@ -88,7 +90,9 @@ def send_test_telegram_message():
             return
 
         message = f"SANDO is online - running version {VERSION} at {SITE}."
-        url = f"https://api.telegram.org/bot{config_dict['TelegramBotToken']}/sendMessage"
+        url = (
+            f"https://api.telegram.org/bot{config_dict['TelegramBotToken']}/sendMessage"
+        )
         payload = {
             "chat_id": config_dict["TelegramChatId"],
             "text": message,

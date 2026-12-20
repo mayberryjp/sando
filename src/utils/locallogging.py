@@ -78,52 +78,63 @@ def log_error(logger, message):
     )
     print(formatted_message)
     logger.error(formatted_message)
-    config_dict = get_config_settings_detached()
+    config_dict = get_config_settings_detached() or {}
     write_daily_log(logger, formatted_message, config_dict)
 
     excluded_messages = [
         "[ERROR] Failed to download country blocks CSV: 429",
-        "[ERROR] Error updating Tor nodes: HTTPSConnectionPool(host='www.dan.me.uk', port=443): Read timed out. (read timeout=30)",
         "[ERROR] Error creating geolocation database: (\"Connection broken: ConnectionResetError(104, 'Connection reset by peer')\", ConnectionResetError(104, 'Connection reset by peer'))",
-        "[ERROR] Error updating Tor nodes: HTTPSConnectionPool(host='www.dan.me.uk', port=443): Max retries exceeded with url: /torlist/?full (Caused by NewConnectionError('<urllib3.connection.HTTPSConnection object at 0x76eb94effd90>: Failed to establish a new connection: [Errno 101] Network unreachable'))",
-        "[ERROR] Failed to download Tor node list: 403",
     ]
 
-    if config_dict.get("SendErrorsToCloudApi", 0) == 1:
-        if excluded_messages and any(
-            excluded_msg in message for excluded_msg in excluded_messages
-        ):
-            log_info(logger, "[INFO] Error message excluded from cloud API reporting.")
-            return
-        try:
-            import requests
-
-            url = f"http://api.homelabids.com:8045/api/errorreport/{config_dict['MachineUniqueIdentifier']}"
-            payload = {
-                "error_message": message,
-                "script_name": script_name,
-                "file_name": file_name,
-                "timestamp": timestamp,
-                "site": SITE,
-                "line_number": line_number,
-                "machine_unique_identifier": config_dict["MachineUniqueIdentifier"],
-            }
-            response = requests.post(url, json=payload, timeout=10)
-            if response.status_code == 200:
-                log_info(logger, "[INFO] Error reported to cloud API successfully.")
-            else:
-                log_warn(
-                    logger,
-                    f"[WARN] Failed to report error to cloud API: {response.status_code} {url}",
-                )
-        except Exception as e:
-            log_warn(
-                logger, f"[WARN] Failed to send error report to cloud API {url}: {e}"
-            )
-    else:
-        insert_action_detached(
-            f"A fatal error occured in one of the system processes. It is suggested to turn on 'Send Errors To Cloud API' in settings in order to get these errors automatically sent to the developers. Error is as follows: [{timestamp}] {script_name}[/{file_name}/{line_number}] {message}"
+    send_errors_to_cloud = (
+        str(config_dict.get("SendErrorsToCloudApi", 0)).strip() == "1"
+    )
+    action_text = (
+        "A fatal error occurred in one of the system processes. "
+        f"Error is as follows: [{formatted_message}]"
+    )
+    if not send_errors_to_cloud:
+        action_text = (
+            "A fatal error occurred in one of the system processes. "
+            "It is suggested to turn on 'Send Errors To Cloud API' in settings "
+            f"in order to get these errors automatically sent to the developers. "
+            f"Error is as follows: [{formatted_message}]"
         )
+
+    if not insert_action_detached(action_text):
+        logger.warning("[WARN] Failed to create a local action for the error.")
+
+    if send_errors_to_cloud:
+        if any(excluded_msg in message for excluded_msg in excluded_messages):
+            log_info(logger, "[INFO] Error message excluded from cloud API reporting.")
+        else:
+            try:
+                import requests
+
+                url = f"http://api.homelabids.com:8045/api/errorreport/{config_dict['MachineUniqueIdentifier']}"
+                payload = {
+                    "error_message": message,
+                    "script_name": script_name,
+                    "file_name": file_name,
+                    "timestamp": timestamp,
+                    "site": SITE,
+                    "line_number": line_number,
+                    "machine_unique_identifier": config_dict[
+                        "MachineUniqueIdentifier"
+                    ],
+                }
+                response = requests.post(url, json=payload, timeout=10)
+                if response.status_code == 200:
+                    log_info(logger, "[INFO] Error reported to cloud API successfully.")
+                else:
+                    log_warn(
+                        logger,
+                        f"[WARN] Failed to report error to cloud API: {response.status_code} {url}",
+                    )
+            except Exception as e:
+                log_warn(
+                    logger, f"[WARN] Failed to send error report to cloud API {url}: {e}"
+                )
     if SITE == "TESTPPE":
         exit(0)
 

@@ -5,6 +5,7 @@ import multiprocessing
 import os
 import socket
 import sqlite3
+import struct
 import tempfile
 import threading
 import time
@@ -276,7 +277,7 @@ class FlowCollectorTests(unittest.TestCase):
             packet_queue.put(
                 (
                     make_netflow_packet(dst=f"8.8.8.{index + 1}"),
-                    ("192.0.2.1", 12345),
+                    ("192.0.2.1", 12345 + index),
                     received_at + index,
                 )
             )
@@ -614,13 +615,90 @@ class FlowCollectorTests(unittest.TestCase):
             stop.set()
             return result
 
-        with patch.object(listener, "recvfrom", side_effect=receive):
+        with patch.object(listener, "recvfrom", side_effect=receive), patch(
+            "src.utils.flow_collector._enable_socket_drop_monitoring", return_value=False
+        ), patch("src.utils.flow_collector.log_error") as error:
             collect_flow_packets(listener, packet_queue, stop, "NetFlow v5", Mock())
 
         self.assertEqual(packet_queue.qsize(), 2)
         self.assertEqual(
             flow_collector.get_collector_drop_metrics("NetFlow v5"),
             1,
+        )
+        self.assertIn("backlog full; dropped 1", error.call_args.args[1])
+
+    def test_socket_overflow_reports_counter_deltas_as_errors(self):
+        listener = Mock()
+        stop = threading.Event()
+        addr = ("192.0.2.1", 12345)
+        option = getattr(socket, "SO_RXQ_OVFL", 40)
+        results = [
+            (b"one", [(socket.SOL_SOCKET, option, struct.pack("=I", 2))], 0, addr),
+            (b"two", [(socket.SOL_SOCKET, option, struct.pack("=I", 2))], 0, addr),
+            (b"three", [(socket.SOL_SOCKET, option, struct.pack("=I", 5))], 0, addr),
+        ]
+
+        def receive(*args):
+            if results:
+                return results.pop(0)
+            stop.set()
+            raise socket.timeout()
+
+        with patch.object(listener, "recvmsg", side_effect=receive), patch(
+            "src.utils.flow_collector._enable_socket_drop_monitoring", return_value=True
+        ), patch.object(socket, "CMSG_SPACE", return_value=24, create=True), patch(
+            "src.utils.flow_collector.log_error"
+        ) as error:
+            packet_queue = Queue()
+            collect_flow_packets(listener, packet_queue, stop, "IPFIX", Mock())
+
+        self.assertEqual(packet_queue.qsize(), 3)
+        messages = [call.args[1] for call in error.call_args_list]
+        self.assertTrue(all("socket receive buffer overflow" in m for m in messages))
+        self.assertEqual(
+            sum(int(message.split("dropped ")[1].split()[0]) for message in messages),
+            5,
+        )
+
+    def test_drop_reporting_aggregates_and_flushes_on_shutdown(self):
+        reported = threading.Event()
+        reporter = flow_collector.CollectorDropReporter("IPFIX")
+        with patch(
+            "src.utils.flow_collector.log_error", side_effect=lambda *a: reported.set()
+        ) as error:
+            reporter.start()
+            reporter.record("queue", 1)
+            self.assertTrue(reported.wait(2))
+            reporter.record("queue", 3)
+            reporter.record("queue", 4)
+            reporter.close()
+
+        messages = [call.args[1] for call in error.call_args_list]
+        self.assertEqual(len(messages), 2)
+        self.assertIn("dropped 1", messages[0])
+        self.assertIn("dropped 7", messages[1])
+
+    def test_socket_drop_monitor_setup_failure_is_reported(self):
+        listener = Mock()
+        listener.setsockopt.side_effect = OSError("not supported")
+        with patch.object(flow_collector.sys, "platform", "linux"), patch(
+            "src.utils.flow_collector.log_error"
+        ) as error:
+            self.assertFalse(
+                flow_collector._enable_socket_drop_monitoring(listener, "IPFIX")
+            )
+        self.assertIn(
+            "Cannot monitor IPFIX socket drops: not supported", error.call_args.args[1]
+        )
+
+    def test_socket_drop_monitor_enables_linux_socket_option(self):
+        listener = Mock()
+        with patch.object(flow_collector.sys, "platform", "linux"):
+            self.assertTrue(
+                flow_collector._enable_socket_drop_monitoring(listener, "IPFIX")
+            )
+        listener.setsockopt.assert_called_once_with(
+            socket.SOL_SOCKET, getattr(socket, "SO_RXQ_OVFL", 40), 1
         )
 
     def test_packets_arriving_during_batch_are_deferred_to_next_batch(self):
@@ -645,6 +723,104 @@ class FlowCollectorTests(unittest.TestCase):
         self.assertEqual(
             self.query("newflows", "SELECT dst_ip FROM newflows"), [("8.8.8.8",)]
         )
+
+    def test_collector_drains_backlog_without_waiting_between_batches(self):
+        packet_queue = Queue()
+        for index in range(3):
+            packet_queue.put((bytes([index]), ("192.0.2.1", 1), time.time()))
+        stop = threading.Event()
+        batches = []
+        wait_counts = []
+
+        def process(packets, *args):
+            batches.append(packets)
+            wait_counts.append(wait.call_count)
+            if len(batches) == 3:
+                stop.set()
+
+        config = dict(
+            self.config, CollectorProcessingInterval=60, CollectorBacklogMax=10,
+            CollectorBatchSize=1,
+        )
+        with patch("src.utils.flow_collector.get_config_settings", return_value=config), patch(
+            "src.utils.flow_collector.get_ignorelist", return_value=[]
+        ), patch("src.utils.flow_collector.process_flow_batch", side_effect=process), patch.object(
+            stop, "wait", wraps=stop.wait
+        ) as wait:
+            process_flow_packets(packet_queue, Mock(), "IPFIX", "ipfix", stop)
+
+        self.assertEqual([batch[0][0] for batch in batches], [b"\x00", b"\x01", b"\x02"])
+        self.assertEqual(wait_counts, [0, 0, 0])
+
+    def test_full_batch_wakes_idle_collector_before_interval(self):
+        packet_queue = Queue()
+        stop = threading.Event()
+        idle = threading.Event()
+        processed = threading.Event()
+        batches = []
+
+        def process(packets, *args):
+            batches.append(packets)
+            if packets:
+                processed.set()
+            else:
+                idle.set()
+
+        config = dict(
+            self.config, CollectorProcessingInterval=60, CollectorBacklogMax=10,
+            CollectorBatchSize=2,
+        )
+        with patch("src.utils.flow_collector.get_config_settings", return_value=config), patch(
+            "src.utils.flow_collector.get_ignorelist", return_value=[]
+        ), patch("src.utils.flow_collector.process_flow_batch", side_effect=process):
+            worker = threading.Thread(
+                target=process_flow_packets,
+                args=(packet_queue, Mock(), "IPFIX", "ipfix", stop),
+            )
+            worker.start()
+            try:
+                self.assertTrue(idle.wait(2))
+                packet_queue.put((b"a", ("192.0.2.1", 1), time.time()))
+                packet_queue.put((b"b", ("192.0.2.1", 1), time.time()))
+                self.assertTrue(processed.wait(2))
+            finally:
+                stop.set()
+                worker.join(timeout=2)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual([packet[0] for packet in batches[-1]], [b"a", b"b"])
+
+    def test_partial_backlog_is_processed_without_waiting_full_interval(self):
+        packet_queue = Queue()
+        for value in (b"a", b"b", b"c"):
+            packet_queue.put((value, ("192.0.2.1", 1), time.time()))
+        stop = threading.Event()
+        processed = threading.Event()
+        batches = []
+
+        def process(packets, *args):
+            batches.append(packets)
+            if len(batches) == 2:
+                processed.set()
+
+        config = dict(
+            self.config, CollectorProcessingInterval=60, CollectorBacklogMax=10,
+            CollectorBatchSize=2,
+        )
+        with patch("src.utils.flow_collector.get_config_settings", return_value=config), patch(
+            "src.utils.flow_collector.get_ignorelist", return_value=[]
+        ), patch("src.utils.flow_collector.process_flow_batch", side_effect=process):
+            worker = threading.Thread(
+                target=process_flow_packets,
+                args=(packet_queue, Mock(), "IPFIX", "ipfix", stop),
+            )
+            worker.start()
+            try:
+                self.assertTrue(processed.wait(2))
+            finally:
+                stop.set()
+                worker.join(timeout=2)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual([[packet[0] for packet in batch] for batch in batches], [[b"a", b"b"], [b"c"]])
 
     def test_metric_failure_rolls_back_and_logs(self):
         with closing(sqlite3.connect(self.mapping["configuration"])) as conn, conn:

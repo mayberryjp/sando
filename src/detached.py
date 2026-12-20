@@ -40,6 +40,9 @@ def insert_action_detached(action_text):
     """
     try:
         conn = connect_to_db_detached(CONST_ACTIONS_DB)
+        if not conn:
+            print("Error inserting action: unable to connect to actions database")
+            return False
 
         cursor = conn.cursor()
         cursor.execute(

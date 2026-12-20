@@ -5,9 +5,11 @@ import os
 import socket
 import sqlite3
 import struct
+import sys
 import threading
 import time
 from datetime import datetime
+from itertools import islice
 from queue import Empty, Full, Queue
 
 from src.const import CONST_LINK_LOCAL_RANGE
@@ -25,11 +27,84 @@ from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.network import get_broadcast_addresses
 from src.utils.tags import apply_tags
 
-
 DEFAULT_COLLECTOR_BACKLOG_MAX = int(os.getenv("COLLECTOR_BACKLOG_MAX", "10000"))
 DEFAULT_COLLECTOR_BATCH_SIZE = int(os.getenv("COLLECTOR_BATCH_SIZE", "1000"))
 collector_drop_metrics = {}
 collector_dropped_packets = collector_drop_metrics
+
+
+class CollectorDropReporter:
+    def __init__(self, name):
+        self.name = name
+        self.lock = threading.Lock()
+        self.ready = threading.Event()
+        self.stopped = threading.Event()
+        self.pending = {"queue": 0, "socket": 0}
+        self.thread = threading.Thread(target=self._report, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def record(self, kind, count):
+        with self.lock:
+            self.pending[kind] += count
+            if kind == "queue":
+                collector_drop_metrics[self.name] = (
+                    collector_drop_metrics.get(self.name, 0) + count
+                )
+            self.ready.set()
+
+    def close(self):
+        self.stopped.set()
+        self.ready.set()
+        self.thread.join(timeout=2)
+
+    def _report(self):
+        logger = logging.getLogger(__name__)
+        last_report = None
+        while True:
+            self.ready.wait()
+            if last_report is not None and not self.stopped.is_set():
+                self.stopped.wait(max(0, 60 - (time.monotonic() - last_report)))
+            with self.lock:
+                counts = self.pending
+                self.pending = {"queue": 0, "socket": 0}
+                self.ready.clear()
+                done = self.stopped.is_set()
+            if counts["queue"]:
+                log_error(
+                    logger,
+                    f"[ERROR] {self.name} collector backlog full; dropped "
+                    f"{counts['queue']} incoming datagram(s)",
+                )
+            if counts["socket"]:
+                log_error(
+                    logger,
+                    f"[ERROR] {self.name} socket receive buffer overflow; dropped "
+                    f"{counts['socket']} incoming datagram(s)",
+                )
+            if counts["queue"] or counts["socket"]:
+                last_report = time.monotonic()
+            if done:
+                return
+
+
+def _enable_socket_drop_monitoring(listener, name):
+    logger = logging.getLogger(__name__)
+    if not sys.platform.startswith("linux"):
+        log_warn(logger, f"[WARN] {name} socket drop monitoring is unavailable")
+        return False
+    if not hasattr(listener, "recvmsg"):
+        log_error(logger, f"[ERROR] Cannot monitor {name} socket drops: recvmsg unavailable")
+        return False
+    # SO_RXQ_OVFL is Linux socket option 40; Python may not expose its name.
+    option = getattr(socket, "SO_RXQ_OVFL", 40)
+    try:
+        listener.setsockopt(socket.SOL_SOCKET, option, 1)
+    except OSError as exc:
+        log_error(logger, f"[ERROR] Cannot monitor {name} socket drops: {exc}")
+        return False
+    return True
 
 
 def get_collector_drop_metrics(name=None):
@@ -82,27 +157,44 @@ def get_collector_limits(config_dict):
 
 def collect_flow_packets(listener, packet_queue, stop_event, name, receiver_failed):
     logger = logging.getLogger(__name__)
-    while not stop_event.is_set():
-        try:
-            data, addr = listener.recvfrom(65535)
+    monitor_socket_drops = _enable_socket_drop_monitoring(listener, name)
+    reporter = CollectorDropReporter(name)
+    reporter.start()
+    socket_drops = 0
+    try:
+        while not stop_event.is_set():
             try:
-                packet_queue.put_nowait((data, addr, time.time()))
-            except Full:
-                collector_drop_metrics[name] = (
-                    collector_drop_metrics.get(name, 0) + 1
-                )
-                log_warn(
-                    logger,
-                    f"[WARN] {name} collector backlog full; dropped incoming datagram",
-                )
-        except socket.timeout:
-            continue
-        except OSError as exc:
-            if not stop_event.is_set():
-                log_error(logger, f"[ERROR] {name} socket error: {exc}")
-                receiver_failed.set()
-                stop_event.set()
-            return
+                if monitor_socket_drops:
+                    data, ancillary, _, addr = listener.recvmsg(
+                        65535, socket.CMSG_SPACE(4)
+                    )
+                    for level, kind, value in ancillary:
+                        if (
+                            level == socket.SOL_SOCKET
+                            and kind == getattr(socket, "SO_RXQ_OVFL", 40)
+                            and len(value) >= 4
+                        ):
+                            current = struct.unpack("=I", value[:4])[0]
+                            delta = (current - socket_drops) % (1 << 32)
+                            socket_drops = current
+                            if delta:
+                                reporter.record("socket", delta)
+                else:
+                    data, addr = listener.recvfrom(65535)
+                try:
+                    packet_queue.put_nowait((data, addr, time.time()))
+                except Full:
+                    reporter.record("queue", 1)
+            except socket.timeout:
+                continue
+            except OSError as exc:
+                if not stop_event.is_set():
+                    log_error(logger, f"[ERROR] {name} socket error: {exc}")
+                    receiver_failed.set()
+                    stop_event.set()
+                return
+    finally:
+        reporter.close()
 
 
 def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorelist):
@@ -121,6 +213,8 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
     total_packets = total_bytes = 0
     datagram_count = 0
     sender_stats = {}
+    decoded_packets = []
+    exporter_records = {}
     for packet in packets:
         datagram_count += 1
         received_at = packet[2] if len(packet) > 2 else time.time()
@@ -136,9 +230,19 @@ def process_flow_batch(packets, parse_packet, name, source, config_dict, ignorel
             counts["error_count"] += 1
             log_warn(logger, f"[WARN] Invalid {name} packet from {packet[1]}: {exc}")
             continue
+        exporter = tuple(packet[1][:2])
+        decoded_packets.append((received_at, hour, sender_ip, exporter, decoded))
+        if decoded:
+            exporter_records.setdefault(exporter, []).extend(decoded)
+
+    exporter_probes = {
+        exporter: iter(identify_probes(source, exporter, decoded))
+        for exporter, decoded in exporter_records.items()
+    }
+    for received_at, hour, sender_ip, exporter, decoded in decoded_packets:
         real_count = 0
         synthetic_count = 0
-        probes = identify_probes(source, packet[1], decoded)
+        probes = islice(exporter_probes[exporter], len(decoded)) if decoded else ()
         observed_at = datetime.fromtimestamp(received_at).strftime("%Y-%m-%d %H:%M:%S")
         for record, probe in zip(decoded, probes):
             matched_ignorelist_ids = set()
@@ -259,6 +363,15 @@ def drain_flow_packets(packet_queue, max_packets=None):
             return
 
 
+def wait_for_flow_batch(packet_queue, stop_event, interval, batch_size):
+    deadline = time.monotonic() + interval
+    threshold = min(batch_size, packet_queue.maxsize)
+    while packet_queue.qsize() < threshold:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or stop_event.wait(min(remaining, 0.1)):
+            return
+
+
 def process_flow_packets(packet_queue, parse_packet, name, source, stop_event):
     logger = logging.getLogger(__name__)
     pending_packets = None
@@ -299,7 +412,14 @@ def process_flow_packets(packet_queue, parse_packet, name, source, stop_event):
             )
             pending_packets = None
             decoded_packets.clear()
-            stop_event.wait(interval)
+            queued_count = packet_queue.qsize()
+            if queued_count < min(batch_size, packet_queue.maxsize):
+                wait_for_flow_batch(
+                    packet_queue,
+                    stop_event,
+                    min(interval, 0.1) if queued_count else interval,
+                    batch_size,
+                )
         except (
             sqlite3.Error,
             ValueError,

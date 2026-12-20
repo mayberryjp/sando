@@ -125,12 +125,8 @@ class AlertsPaginationTests(unittest.TestCase):
             status, alerts = self.get_alerts(path="/api/alerts")
 
         self.assertEqual(status, 200)
-        self.assertEqual(
-            alerts[0]["alert_enrichment_1"], "first distinct detail"
-        )
-        self.assertEqual(
-            alerts[0]["alert_enrichment_2"], "second distinct detail"
-        )
+        self.assertEqual(alerts[0]["alert_enrichment_1"], "first distinct detail")
+        self.assertEqual(alerts[0]["alert_enrichment_2"], "second distinct detail")
 
     def test_limit_has_no_100_row_cap(self):
         self.assert_page("limit=150", self.expected_ids[:150])
