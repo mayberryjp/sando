@@ -18,6 +18,7 @@ UPSTREAM_DEVICE_CATEGORIES = (
     "FIREWALL",
     "NETWORK_SWITCH",
     "ROUTER",
+    "VPN_TUNNEL",
     "WIFI_ACCESS_POINT",
 )
 
@@ -119,11 +120,12 @@ def get_upstream_devices():
     if conn is None:
         raise sqlite3.OperationalError("Unable to connect to localhosts database")
     try:
+        placeholders = ", ".join("?" for _ in UPSTREAM_DEVICE_CATEGORIES)
         cursor = conn.execute(
-            """
+            f"""
             SELECT ip_address, mac_address, local_description, icon
             FROM localhosts
-            WHERE icon IN (?, ?, ?, ?) AND (ip_address IS NOT NULL OR mac_address IS NOT NULL)
+            WHERE icon IN ({placeholders}) AND (ip_address IS NOT NULL OR mac_address IS NOT NULL)
             ORDER BY ip_address, mac_address
             """,
             UPSTREAM_DEVICE_CATEGORIES,
@@ -530,7 +532,9 @@ def classify_localhost(
                 raise ValueError("A device must have an IP or MAC address")
             description = current_description if description is _UNSET else description
             management_link = (
-                current_management_link if management_link is _UNSET else management_link
+                current_management_link
+                if management_link is _UNSET
+                else management_link
             )
             icon = current_icon if icon is _UNSET or icon is None else icon
             if icon == "DOCKER CONTAINER":
@@ -627,9 +631,11 @@ def classify_localhost(
             _update_upstream_references(
                 conn,
                 (old_ip, old_mac),
-                (ip_address or mac_address_upper)
-                if icon in UPSTREAM_DEVICE_CATEGORIES
-                else None,
+                (
+                    (ip_address or mac_address_upper)
+                    if icon in UPSTREAM_DEVICE_CATEGORIES
+                    else None
+                ),
             )
 
         log_info(

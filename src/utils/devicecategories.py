@@ -3,6 +3,7 @@ CONST_DEVICE_CATEGORIES = [
     {"category": "FIREWALL", "ICON": "firewall_icon"},
     {"category": "WIFI_ACCESS_POINT", "ICON": "access_point_icon"},
     {"category": "NETWORK_SWITCH", "ICON": "switch_icon"},
+    {"category": "VPN_TUNNEL", "ICON": "vpn_tunnel_icon"},
     {"category": "NAS", "ICON": "nas_icon"},
     {"category": "LINUX_SERVER", "ICON": "linux_server_icon"},
     {"category": "WINDOWS_SERVER", "ICON": "windows_server_icon"},

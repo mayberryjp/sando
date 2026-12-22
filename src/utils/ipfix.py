@@ -180,9 +180,7 @@ class IPFIXDecoder:
                         "reordering or an exporter restart may also cause a gap.",
                     )
         expected = (
-            (sequence + record_count) % (1 << 32)
-            if record_count is not None
-            else None
+            (sequence + record_count) % (1 << 32) if record_count is not None else None
         )
         self.sequences[session] = SequenceState(expected, now)
         self.sequences.move_to_end(session)

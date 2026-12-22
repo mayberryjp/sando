@@ -2,9 +2,10 @@
 
 Use `GET /api/localhosts/upstream-devices` to populate the selector. It returns
 inventory records with `ip_address`, `mac_address`, `local_description`, and
-`icon`, restricted to `FIREWALL`, `NETWORK_SWITCH`, `ROUTER`, and
+`icon`, restricted to `FIREWALL`, `NETWORK_SWITCH`, `ROUTER`, `VPN_TUNNEL`, and
 `WIFI_ACCESS_POINT`. An IP or MAC may be null; use the IP when present,
 otherwise the MAC. Exclude the device being edited from its own selector.
+`VPN_TUNNEL` is also available in the `GET /api/devices` classification list.
 
 `GET /api/localhosts` and `GET /api/localhosts/<ip-or-mac>` return an
 `upstream_devices` array of IP or MAC identifiers, initially `[]`. To replace

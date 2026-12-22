@@ -11,6 +11,7 @@ from bottle import Bottle
 
 from src.const import CONST_CREATE_LOCALHOSTS_SQL
 from src.database import common, localhosts
+from src.routers.devices import setup_devices_routes
 from src.routers.localhosts import setup_localhosts_routes
 
 
@@ -666,27 +667,70 @@ class DockerHostTests(LocalhostsTestCase):
         )
         self.assertEqual(
             next(
-                host for host in self.request("GET", "/api/localhosts")[1]
+                host
+                for host in self.request("GET", "/api/localhosts")[1]
                 if host["ip_address"] == "192.0.2.40"
             )["upstream_devices"],
             expected,
         )
-        self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], expected)
-        self.assertEqual(localhosts.get_localhost_as_dict("192.0.2.40")["upstream_devices"], expected)
+        self.assertEqual(
+            localhosts.get_localhost("192.0.2.40")["upstream_devices"], expected
+        )
+        self.assertEqual(
+            localhosts.get_localhost_as_dict("192.0.2.40")["upstream_devices"], expected
+        )
         self.assertEqual(self.update({"upstream_devices": []})[0], 200)
         self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], [])
+
+    def test_vpn_tunnel_classification_and_upstream_lifecycle(self):
+        setup_devices_routes(self.app)
+        status, categories = self.request("GET", "/api/devices")
+        self.assertEqual(status, 200)
+        self.assertIn("VPN_TUNNEL", categories)
+
+        self.assertEqual(self.update({"icon": "VPN_TUNNEL"}, ip="192.0.2.30")[0], 200)
+        status, devices = self.request("GET", "/api/localhosts/upstream-devices")
+        self.assertEqual(status, 200)
+        self.assertTrue(
+            any(
+                device["ip_address"] == "192.0.2.30" and device["icon"] == "VPN_TUNNEL"
+                for device in devices
+            )
+        )
+        self.assertEqual(self.update({"upstream_devices": ["192.0.2.30"]})[0], 200)
+        self.assertEqual(
+            self.update({"ip_address": "192.0.2.31"}, ip="192.0.2.30")[0], 200
+        )
+        self.assertEqual(
+            self.request("GET", "/api/localhosts/192.0.2.40")[1]["upstream_devices"],
+            ["192.0.2.31"],
+        )
+        self.assertEqual(self.update({"icon": "DESKTOP"}, ip="192.0.2.31")[0], 200)
+        self.assertEqual(
+            self.request("GET", "/api/localhosts/192.0.2.40")[1]["upstream_devices"],
+            [],
+        )
 
     def test_invalid_upstream_assignments_are_atomic(self):
         self.conn.execute(
             "INSERT INTO localhosts (ip_address, mac_address, icon) VALUES (?, ?, ?)",
             ("192.0.2.4", "AA:BB:CC:DD:EE:04", "WIFI_ACCESS_POINT"),
         )
-        self.conn.execute("UPDATE localhosts SET icon = 'ROUTER' WHERE ip_address = '192.0.2.40'")
+        self.conn.execute(
+            "UPDATE localhosts SET icon = 'ROUTER' WHERE ip_address = '192.0.2.40'"
+        )
         self.conn.commit()
         before = self.conn.execute("SELECT * FROM localhosts").fetchall()
         for value in [
-            None, "192.0.2.4", {}, [None], [""], [123],
-            ["192.0.2.99"], ["192.0.2.30"], ["192.0.2.40"],
+            None,
+            "192.0.2.4",
+            {},
+            [None],
+            [""],
+            [123],
+            ["192.0.2.99"],
+            ["192.0.2.30"],
+            ["192.0.2.40"],
             ["192.0.2.4", "AA:BB:CC:DD:EE:04"],
         ]:
             with self.subTest(value=value):
@@ -694,7 +738,9 @@ class DockerHostTests(LocalhostsTestCase):
                     {"local_description": "Must not save", "upstream_devices": value}
                 )
                 self.assertEqual(status, 400, body)
-                self.assertEqual(self.conn.execute("SELECT * FROM localhosts").fetchall(), before)
+                self.assertEqual(
+                    self.conn.execute("SELECT * FROM localhosts").fetchall(), before
+                )
 
     def test_upstream_rename_reclassification_and_deletion(self):
         self.conn.executemany(
@@ -709,7 +755,9 @@ class DockerHostTests(LocalhostsTestCase):
             200,
         )
         self.assertEqual(
-            self.update({"ip_address": "192.0.2.5", "icon": "WIFI_ACCESS_POINT"}, ip="192.0.2.4")[0],
+            self.update(
+                {"ip_address": "192.0.2.5", "icon": "WIFI_ACCESS_POINT"}, ip="192.0.2.4"
+            )[0],
             200,
         )
         self.assertEqual(
@@ -721,7 +769,10 @@ class DockerHostTests(LocalhostsTestCase):
         )
         self.assertIsNone(localhosts.get_localhost("AA:BB:CC:DD:EE:05")["ip_address"])
         self.assertEqual(
-            self.update({"ip_address": "192.0.2.6", "mac_address": "AA:BB:CC:DD:EE:05"}, ip="AA:BB:CC:DD:EE:05")[0],
+            self.update(
+                {"ip_address": "192.0.2.6", "mac_address": "AA:BB:CC:DD:EE:05"},
+                ip="AA:BB:CC:DD:EE:05",
+            )[0],
             200,
         )
         self.assertEqual(
@@ -729,7 +780,9 @@ class DockerHostTests(LocalhostsTestCase):
             ["192.0.2.5", "192.0.2.6"],
         )
         self.assertEqual(self.update({"icon": "DESKTOP"}, ip="192.0.2.5")[0], 200)
-        self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], ["192.0.2.6"])
+        self.assertEqual(
+            localhosts.get_localhost("192.0.2.40")["upstream_devices"], ["192.0.2.6"]
+        )
         self.assertTrue(localhosts.delete_localhost("AA:BB:CC:DD:EE:05"))
         self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], [])
 
@@ -747,7 +800,9 @@ class DockerHostTests(LocalhostsTestCase):
         self.assertEqual(self.request("DELETE", "/api/localhosts/192.0.2.4")[0], 200)
         self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], [])
         with patch("src.database.localhosts.connect_to_db", return_value=None):
-            self.assertEqual(self.request("GET", "/api/localhosts/upstream-devices")[0], 500)
+            self.assertEqual(
+                self.request("GET", "/api/localhosts/upstream-devices")[0], 500
+            )
             self.assertEqual(self.request("GET", "/api/localhosts")[0], 500)
             self.assertEqual(self.request("GET", "/api/localhosts/192.0.2.40")[0], 500)
         self.conn.execute(
@@ -758,7 +813,9 @@ class DockerHostTests(LocalhostsTestCase):
 
     def test_upstream_migration_is_repeatable_and_preserves_rows(self):
         self.conn.execute("DROP TABLE localhosts")
-        self.conn.execute("CREATE TABLE localhosts (ip_address TEXT PRIMARY KEY, icon TEXT)")
+        self.conn.execute(
+            "CREATE TABLE localhosts (ip_address TEXT PRIMARY KEY, icon TEXT)"
+        )
         self.conn.execute("INSERT INTO localhosts VALUES ('192.0.2.1', 'ROUTER')")
         self.conn.commit()
         self.assertTrue(common.update_database_schema("24", "25"))
@@ -794,9 +851,7 @@ class DockerHostTests(LocalhostsTestCase):
                     localhosts.get_localhost("192.0.2.2")["upstream_devices"],
                     ["192.0.2.1"],
                 )
-                localhosts.classify_localhost(
-                    "192.0.2.3", identifier="192.0.2.1"
-                )
+                localhosts.classify_localhost("192.0.2.3", identifier="192.0.2.1")
                 self.assertEqual(
                     localhosts.get_localhost("192.0.2.2")["upstream_devices"],
                     ["192.0.2.3"],
