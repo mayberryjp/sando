@@ -13,6 +13,7 @@ from src.database.localhosts import (
     get_docker_hosts,
     get_localhost_by_ip,
     get_localhosts_all,
+    get_upstream_devices,
     update_localhost_alert_if_offline,
     update_localhost_domain_name,
     update_localhost_ip6_address,
@@ -23,6 +24,17 @@ app = Bottle()
 
 
 def setup_localhosts_routes(app):
+
+    @app.route("/api/localhosts/upstream-devices", method=["GET"])
+    def upstream_devices():
+        logger = logging.getLogger(__name__)
+        response.content_type = "application/json"
+        try:
+            return json.dumps(get_upstream_devices())
+        except sqlite3.Error as e:
+            log_error(logger, f"[ERROR] Failed to retrieve upstream devices: {e}")
+            response.status = 500
+            return {"error": "Unable to retrieve upstream devices"}
 
     @app.route("/api/localhosts/docker-hosts", method=["GET"])
     def docker_hosts():
@@ -177,10 +189,7 @@ def setup_localhosts_routes(app):
                 log_warn(logger, "[WARN] Host update requires a JSON object")
                 response.status = 400
                 return {"error": "Request body must be a JSON object"}
-            local_description = data.get("local_description")
-            icon = data.get("icon")
-            management_link = data.get("management_link")
-            mac_address = data.get("mac_address")  # <-- Accept mac_address
+            mac_address = data.get("mac_address")
             ip_address = data.get(
                 "ip_address", identifier
             )  # Allow updating IP address if provided
@@ -189,19 +198,22 @@ def setup_localhosts_routes(app):
             domain_name = data.get("domain_name")
 
             try:
-                docker_fields = (
-                    {"docker_host": data["docker_host"]}
-                    if "docker_host" in data
-                    else {}
-                )
+                fields = {
+                    argument: data[field]
+                    for field, argument in (
+                        ("local_description", "description"),
+                        ("icon", "icon"),
+                        ("management_link", "management_link"),
+                        ("mac_address", "mac_address"),
+                        ("docker_host", "docker_host"),
+                        ("upstream_devices", "upstream_devices"),
+                    )
+                    if field in data
+                }
                 classify_localhost(
                     ip_address,
-                    local_description,
-                    icon,
-                    management_link,
-                    mac_address,
                     identifier=identifier,
-                    **docker_fields,
+                    **fields,
                 )
 
                 optional_updates = []
@@ -355,6 +367,7 @@ def setup_localhosts_routes(app):
                     "alert_if_offline": host_record[26],
                     "domain_name": host_record[27],
                     "docker_host": host_record[28],
+                    "upstream_devices": host_record[29],
                 }
                 add_connected_network_details([localhost_dict])
 

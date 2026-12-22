@@ -245,6 +245,10 @@ def update_database_schema(current_version, target_version):
             if not migrate_configurations_schema23_to_schema24():
                 return False
 
+        if current_version_int < 25 <= int(target_version):
+            if not migrate_configurations_schema24_to_schema25():
+                return False
+
         # Removed migration for firewall_interface_name column in localhosts table
 
         return True
@@ -705,6 +709,28 @@ def migrate_configurations_schema22_to_schema23():
         return True
     except sqlite3.Error as e:
         log_error(logger, f"[ERROR] Failed to add 'docker_host' column: {e}")
+        return False
+    finally:
+        disconnect_from_db(conn)
+
+
+def migrate_configurations_schema24_to_schema25():
+    """Add upstream device assignments to existing inventory records."""
+    logger = logging.getLogger(__name__)
+    conn = connect_to_db("localhosts")
+    if conn is None:
+        log_error(logger, "[ERROR] Failed to connect to LOCALHOSTS_DB")
+        return False
+    try:
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(localhosts)")]
+        if "upstream_devices" not in columns:
+            conn.execute(
+                "ALTER TABLE localhosts ADD COLUMN upstream_devices TEXT NOT NULL DEFAULT '[]'"
+            )
+            conn.commit()
+        return True
+    except sqlite3.Error as e:
+        log_error(logger, f"[ERROR] Failed to add upstream devices: {e}")
         return False
     finally:
         disconnect_from_db(conn)

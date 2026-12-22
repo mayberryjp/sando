@@ -30,9 +30,12 @@ def make_set(set_id, payload):
     return struct.pack("!HH", set_id, len(payload) + 4) + payload
 
 
-def make_message(*sets, domain=1):
+def make_message(*sets, domain=1, sequence=0):
     payload = b"".join(sets)
-    return struct.pack("!HHIII", 10, len(payload) + 16, 1700000000, 0, domain) + payload
+    return (
+        struct.pack("!HHIII", 10, len(payload) + 16, 1700000000, sequence, domain)
+        + payload
+    )
 
 
 def make_template(fields, template_id=256, options=False, scope_count=1):
@@ -140,9 +143,9 @@ class IPFIXDecoderTests(unittest.TestCase):
         self.warn = patcher.start()
         self.addCleanup(patcher.stop)
 
-    def decode(self, *sets, domain=1, addr=None):
+    def decode(self, *sets, domain=1, addr=None, sequence=0):
         return self.decoder.parse_packet(
-            make_message(*sets, domain=domain), addr or self.ADDR
+            make_message(*sets, domain=domain, sequence=sequence), addr or self.ADDR
         )
 
     def test_ipv4_matches_netflow_normalized_shape(self):
@@ -256,6 +259,79 @@ class IPFIXDecoderTests(unittest.TestCase):
             make_set(256, make_record()),
         )
         self.assertEqual(len(records), 1)
+
+    def test_sequence_gap_counts_flow_and_options_data_records(self):
+        self.decode(
+            make_template(IPV4_FIELDS),
+            make_template(IPV4_FIELDS, template_id=300, options=True),
+            make_set(256, make_record() * 2),
+            make_set(300, make_record() * 2),
+            sequence=100,
+        )
+        self.decode(make_template(IPV4_FIELDS), sequence=104)
+        self.decode(make_set(256, make_record()), sequence=107)
+        self.decode(make_set(256, make_record()), sequence=108)
+
+        self.warn.assert_called_once()
+        message = self.warn.call_args.args[1]
+        self.assertIn("expected 104, received 107", message)
+        self.assertIn("possibly missing 3 data record(s)", message)
+        self.assertIn("reordering or an exporter restart", message)
+
+    def test_sequence_tracking_handles_wrap_reordering_and_exporter_scope(self):
+        other = ("192.0.2.1", 12346)
+        template = make_template(IPV4_FIELDS)
+        data = make_set(256, make_record())
+        self.decode(template, make_set(256, make_record() * 2), sequence=2**32 - 1)
+        self.decode(data, sequence=1)
+        self.decode(data, sequence=0)
+        self.decode(template, data, addr=other, sequence=800)
+        self.decode(template, data, domain=2, sequence=300)
+        self.decode(data, sequence=2)
+        self.decode(data, addr=other, sequence=801)
+        self.decode(data, domain=2, sequence=301)
+        self.warn.assert_not_called()
+
+        self.decode(data, sequence=5)
+        self.warn.assert_called_once()
+        self.assertIn("expected 3, received 5", self.warn.call_args.args[1])
+
+    def test_missing_template_resynchronizes_sequence_without_false_gap(self):
+        self.decode(
+            make_template(IPV4_FIELDS), make_set(256, make_record()), sequence=100
+        )
+        self.decode(make_set(999, b"unknown"), sequence=101)
+        self.decode(make_set(256, make_record()), sequence=500)
+        self.assertEqual(self.warn.call_count, 1)
+        self.assertIn("missing or expired template", self.warn.call_args.args[1])
+        self.decode(make_set(256, make_record()), sequence=502)
+        self.assertEqual(self.warn.call_count, 2)
+        self.assertIn("possibly missing 1 data record(s)", self.warn.call_args.args[1])
+
+    def test_sequence_tracking_recovers_after_exporter_restart(self):
+        data = make_set(256, make_record())
+        self.decode(make_template(IPV4_FIELDS), data, sequence=100)
+        self.decode(data, sequence=0)
+        self.decode(data, sequence=1)
+        self.warn.assert_not_called()
+        self.decode(data, sequence=2)
+        self.assertIn("moved backward", self.warn.call_args.args[1])
+        self.decode(data, sequence=4)
+        self.assertEqual(self.warn.call_count, 2)
+        self.assertIn("expected 3, received 4", self.warn.call_args.args[1])
+
+    def test_sequence_state_is_bounded_and_expires_after_inactivity(self):
+        self.decoder = IPFIXDecoder(template_lifetime=10, max_templates=2)
+        with patch("src.utils.ipfix.time.monotonic", return_value=0):
+            self.decode(sequence=100)
+        with patch("src.utils.ipfix.time.monotonic", return_value=10):
+            self.decode(sequence=200)
+            self.warn.assert_not_called()
+            self.decode(domain=2, sequence=1)
+            self.decode(domain=3, sequence=1)
+        self.assertEqual(len(self.decoder.sequences), 2)
+        self.warn.assert_called_once()
+        self.assertIn("sequence tracking capacity reached", self.warn.call_args.args[1])
 
     def test_zero_padding_is_not_a_record(self):
         records = self.decode(

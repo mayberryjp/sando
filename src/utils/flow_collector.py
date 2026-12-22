@@ -95,7 +95,9 @@ def _enable_socket_drop_monitoring(listener, name):
         log_warn(logger, f"[WARN] {name} socket drop monitoring is unavailable")
         return False
     if not hasattr(listener, "recvmsg"):
-        log_error(logger, f"[ERROR] Cannot monitor {name} socket drops: recvmsg unavailable")
+        log_error(
+            logger, f"[ERROR] Cannot monitor {name} socket drops: recvmsg unavailable"
+        )
         return False
     # SO_RXQ_OVFL is Linux socket option 40; Python may not expose its name.
     option = getattr(socket, "SO_RXQ_OVFL", 40)

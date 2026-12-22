@@ -29,6 +29,14 @@ class Template:
         return sum(1 if length == 65535 else length for _, length, _ in self.fields)
 
 
+@dataclass
+class SequenceState:
+    expected: Optional[int]
+    last_seen: float
+    candidate_expected: Optional[int] = None
+    candidate_messages: int = 0
+
+
 # Standard flow IEs; integer fields permit IPFIX reduced-size encoding.
 FLOW_FIELDS = {
     1: ("bytes", 8),
@@ -75,6 +83,7 @@ class IPFIXDecoder:
         self.template_lifetime = template_lifetime
         self.max_templates = max_templates
         self.templates = OrderedDict()
+        self.sequences = OrderedDict()
         self.logger = logging.getLogger(__name__)
 
     def parse_packet(self, data, addr, received_at=None):
@@ -96,6 +105,7 @@ class IPFIXDecoder:
                 del self.templates[key]
         session = (tuple(addr), domain)
         records = []
+        record_count = 0
         offset = 16
         while offset < length:
             if offset + 4 > length:
@@ -110,20 +120,79 @@ class IPFIXDecoder:
                 key = (*session, set_id)
                 template = self.templates.get(key)
                 if template is None:
+                    record_count = None
                     log_warn(
                         self.logger,
                         f"[WARN] IPFIX data from {addr}, domain {domain}: missing or expired template {set_id}; dropping set",
                     )
                 else:
                     self.templates.move_to_end(key)
-                    records.extend(self._read_records(payload, template, received_at))
+                    decoded, count = self._read_records(payload, template, received_at)
+                    records.extend(decoded)
+                    if record_count is not None:
+                        record_count += count
             else:
+                record_count = None
                 log_warn(
                     self.logger,
                     f"[WARN] Unsupported IPFIX set ID {set_id}; dropping set",
                 )
             offset += set_length
+        self._track_sequence(session, sequence, record_count, now)
         return records
+
+    def _track_sequence(self, session, sequence, record_count, now):
+        state = self.sequences.get(session)
+        if state is not None:
+            if (
+                now - state.last_seen < self.template_lifetime
+                and state.expected is not None
+            ):
+                difference = (sequence - state.expected) % (1 << 32)
+                if difference >= (1 << 31):
+                    if record_count is None:
+                        state.candidate_expected = None
+                        state.candidate_messages = 0
+                        return
+                    if not record_count:
+                        return
+                    state.candidate_messages = (
+                        state.candidate_messages + 1
+                        if sequence == state.candidate_expected
+                        else 1
+                    )
+                    state.candidate_expected = (sequence + record_count) % (1 << 32)
+                    if state.candidate_messages < 3:
+                        return
+                    log_warn(
+                        self.logger,
+                        f"[WARN] IPFIX sequence from {session[0]}, domain "
+                        f"{session[1]} moved backward; restarting sequence tracking "
+                        "after consecutive messages. An exporter restart or UDP "
+                        "reordering may have occurred.",
+                    )
+                elif difference:
+                    log_warn(
+                        self.logger,
+                        f"[WARN] IPFIX sequence gap from {session[0]}, domain "
+                        f"{session[1]}: expected {state.expected}, received {sequence}; "
+                        f"possibly missing {difference} data record(s). UDP "
+                        "reordering or an exporter restart may also cause a gap.",
+                    )
+        expected = (
+            (sequence + record_count) % (1 << 32)
+            if record_count is not None
+            else None
+        )
+        self.sequences[session] = SequenceState(expected, now)
+        self.sequences.move_to_end(session)
+        if len(self.sequences) > self.max_templates:
+            evicted, _ = self.sequences.popitem(last=False)
+            log_warn(
+                self.logger,
+                f"[WARN] IPFIX sequence tracking capacity reached; evicted "
+                f"exporter {evicted[0]}, domain {evicted[1]}.",
+            )
 
     def _read_templates(self, payload, session, options, now):
         offset = 0
@@ -194,6 +263,7 @@ class IPFIXDecoder:
     def _read_records(self, payload, template, received_at):
         offset = 0
         records = []
+        record_count = 0
         flow_template = not template.options and self._is_flow_template(template)
         while offset < len(payload):
             remaining = payload[offset:]
@@ -231,7 +301,8 @@ class IPFIXDecoder:
                     values[name] = int.from_bytes(value, "big")
             if flow_template:
                 records.append(self._normalize(values, received_at))
-        return records
+            record_count += 1
+        return records, record_count
 
     def _normalize(self, values, received_at):
         has_ipv6 = "src_ipv6" in values and "dst_ipv6" in values

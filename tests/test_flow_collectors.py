@@ -616,7 +616,8 @@ class FlowCollectorTests(unittest.TestCase):
             return result
 
         with patch.object(listener, "recvfrom", side_effect=receive), patch(
-            "src.utils.flow_collector._enable_socket_drop_monitoring", return_value=False
+            "src.utils.flow_collector._enable_socket_drop_monitoring",
+            return_value=False,
         ), patch("src.utils.flow_collector.log_error") as error:
             collect_flow_packets(listener, packet_queue, stop, "NetFlow v5", Mock())
 
@@ -739,17 +740,23 @@ class FlowCollectorTests(unittest.TestCase):
                 stop.set()
 
         config = dict(
-            self.config, CollectorProcessingInterval=60, CollectorBacklogMax=10,
+            self.config,
+            CollectorProcessingInterval=60,
+            CollectorBacklogMax=10,
             CollectorBatchSize=1,
         )
-        with patch("src.utils.flow_collector.get_config_settings", return_value=config), patch(
-            "src.utils.flow_collector.get_ignorelist", return_value=[]
-        ), patch("src.utils.flow_collector.process_flow_batch", side_effect=process), patch.object(
+        with patch(
+            "src.utils.flow_collector.get_config_settings", return_value=config
+        ), patch("src.utils.flow_collector.get_ignorelist", return_value=[]), patch(
+            "src.utils.flow_collector.process_flow_batch", side_effect=process
+        ), patch.object(
             stop, "wait", wraps=stop.wait
         ) as wait:
             process_flow_packets(packet_queue, Mock(), "IPFIX", "ipfix", stop)
 
-        self.assertEqual([batch[0][0] for batch in batches], [b"\x00", b"\x01", b"\x02"])
+        self.assertEqual(
+            [batch[0][0] for batch in batches], [b"\x00", b"\x01", b"\x02"]
+        )
         self.assertEqual(wait_counts, [0, 0, 0])
 
     def test_full_batch_wakes_idle_collector_before_interval(self):
@@ -767,12 +774,16 @@ class FlowCollectorTests(unittest.TestCase):
                 idle.set()
 
         config = dict(
-            self.config, CollectorProcessingInterval=60, CollectorBacklogMax=10,
+            self.config,
+            CollectorProcessingInterval=60,
+            CollectorBacklogMax=10,
             CollectorBatchSize=2,
         )
-        with patch("src.utils.flow_collector.get_config_settings", return_value=config), patch(
-            "src.utils.flow_collector.get_ignorelist", return_value=[]
-        ), patch("src.utils.flow_collector.process_flow_batch", side_effect=process):
+        with patch(
+            "src.utils.flow_collector.get_config_settings", return_value=config
+        ), patch("src.utils.flow_collector.get_ignorelist", return_value=[]), patch(
+            "src.utils.flow_collector.process_flow_batch", side_effect=process
+        ):
             worker = threading.Thread(
                 target=process_flow_packets,
                 args=(packet_queue, Mock(), "IPFIX", "ipfix", stop),
@@ -803,12 +814,16 @@ class FlowCollectorTests(unittest.TestCase):
                 processed.set()
 
         config = dict(
-            self.config, CollectorProcessingInterval=60, CollectorBacklogMax=10,
+            self.config,
+            CollectorProcessingInterval=60,
+            CollectorBacklogMax=10,
             CollectorBatchSize=2,
         )
-        with patch("src.utils.flow_collector.get_config_settings", return_value=config), patch(
-            "src.utils.flow_collector.get_ignorelist", return_value=[]
-        ), patch("src.utils.flow_collector.process_flow_batch", side_effect=process):
+        with patch(
+            "src.utils.flow_collector.get_config_settings", return_value=config
+        ), patch("src.utils.flow_collector.get_ignorelist", return_value=[]), patch(
+            "src.utils.flow_collector.process_flow_batch", side_effect=process
+        ):
             worker = threading.Thread(
                 target=process_flow_packets,
                 args=(packet_queue, Mock(), "IPFIX", "ipfix", stop),
@@ -820,7 +835,10 @@ class FlowCollectorTests(unittest.TestCase):
                 stop.set()
                 worker.join(timeout=2)
             self.assertFalse(worker.is_alive())
-        self.assertEqual([[packet[0] for packet in batch] for batch in batches], [[b"a", b"b"], [b"c"]])
+        self.assertEqual(
+            [[packet[0] for packet in batch] for batch in batches],
+            [[b"a", b"b"], [b"c"]],
+        )
 
     def test_metric_failure_rolls_back_and_logs(self):
         with closing(sqlite3.connect(self.mapping["configuration"])) as conn, conn:
@@ -852,6 +870,27 @@ class FlowCollectorTests(unittest.TestCase):
                 "SELECT packet_count, flow_count, error_count FROM senderstats",
             ),
             [(1, 1, 1)],
+        )
+
+    def test_ipfix_sequence_gap_is_warned_during_batch_ingestion(self):
+        exporter = ("192.0.2.1", 12345)
+        first = make_message(
+            make_template(IPV4_FIELDS), make_set(256, make_record()), sequence=100
+        )
+        second = make_message(make_set(256, make_record()), sequence=102)
+        with patch("src.utils.ipfix.log_warn") as warning:
+            process_flow_batch(
+                [(first, exporter), (second, exporter)],
+                IPFIXDecoder().parse_packet,
+                "IPFIX",
+                "ipfix",
+                self.config,
+                [],
+            )
+        warning.assert_called_once()
+        self.assertIn("possibly missing 1 data record(s)", warning.call_args.args[1])
+        self.assertEqual(
+            self.query("newflows", "SELECT packets, times_seen FROM newflows"), [(6, 2)]
         )
 
     def test_sender_statistics_use_arrival_hour_and_exporter_ip_not_flow_source(self):

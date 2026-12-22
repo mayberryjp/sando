@@ -1,7 +1,10 @@
 import json
 import sqlite3
+import tempfile
 import unittest
+from contextlib import closing
 from io import BytesIO, StringIO
+from pathlib import Path
 from unittest.mock import patch
 
 from bottle import Bottle
@@ -621,6 +624,183 @@ class DockerHostTests(LocalhostsTestCase):
             self.conn.execute("PRAGMA table_info(localhosts)").fetchall(), columns
         )
         self.assertEqual(self.conn.execute("SELECT * FROM localhosts").fetchall(), rows)
+
+    def test_upstream_dropdown_and_multiple_assignments(self):
+        self.conn.executemany(
+            "INSERT INTO localhosts (ip_address, mac_address, icon, local_description) VALUES (?, ?, ?, ?)",
+            [
+                ("192.0.2.1", None, "FIREWALL", "Firewall"),
+                ("192.0.2.2", None, "NETWORK_SWITCH", "Switch"),
+                ("192.0.2.3", None, "ROUTER", "Router"),
+                ("192.0.2.4", "AA:BB:CC:DD:EE:04", "WIFI_ACCESS_POINT", "AP"),
+                (None, "AA:BB:CC:DD:EE:05", "WIFI_ACCESS_POINT", "Mesh AP"),
+            ],
+        )
+        status, devices = self.request("GET", "/api/localhosts/upstream-devices")
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            {device["icon"] for device in devices},
+            {"FIREWALL", "NETWORK_SWITCH", "ROUTER", "WIFI_ACCESS_POINT"},
+        )
+        self.assertEqual(len(devices), 5)
+        self.assertTrue(any(device["ip_address"] is None for device in devices))
+
+        self.conn.execute(
+            "UPDATE localhosts SET mac_address = 'AA:BB:CC:DD:EE:40', "
+            "local_description = 'Original', management_link = 'https://device' "
+            "WHERE ip_address = '192.0.2.40'"
+        )
+        expected = ["192.0.2.4", "AA:BB:CC:DD:EE:05"]
+        self.assertEqual(
+            self.update({"upstream_devices": ["AA:BB:CC:DD:EE:04", expected[1]]})[0],
+            200,
+        )
+        host = self.request("GET", "/api/localhosts/192.0.2.40")[1]
+        self.assertEqual(host["mac_address"], "AA:BB:CC:DD:EE:40")
+        self.assertEqual(host["local_description"], "Original")
+        self.assertEqual(host["management_link"], "https://device")
+        self.assertEqual(self.update({"local_description": "Client"})[0], 200)
+        self.assertEqual(
+            self.request("GET", "/api/localhosts/192.0.2.40")[1]["upstream_devices"],
+            expected,
+        )
+        self.assertEqual(
+            next(
+                host for host in self.request("GET", "/api/localhosts")[1]
+                if host["ip_address"] == "192.0.2.40"
+            )["upstream_devices"],
+            expected,
+        )
+        self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], expected)
+        self.assertEqual(localhosts.get_localhost_as_dict("192.0.2.40")["upstream_devices"], expected)
+        self.assertEqual(self.update({"upstream_devices": []})[0], 200)
+        self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], [])
+
+    def test_invalid_upstream_assignments_are_atomic(self):
+        self.conn.execute(
+            "INSERT INTO localhosts (ip_address, mac_address, icon) VALUES (?, ?, ?)",
+            ("192.0.2.4", "AA:BB:CC:DD:EE:04", "WIFI_ACCESS_POINT"),
+        )
+        self.conn.execute("UPDATE localhosts SET icon = 'ROUTER' WHERE ip_address = '192.0.2.40'")
+        self.conn.commit()
+        before = self.conn.execute("SELECT * FROM localhosts").fetchall()
+        for value in [
+            None, "192.0.2.4", {}, [None], [""], [123],
+            ["192.0.2.99"], ["192.0.2.30"], ["192.0.2.40"],
+            ["192.0.2.4", "AA:BB:CC:DD:EE:04"],
+        ]:
+            with self.subTest(value=value):
+                status, body = self.update(
+                    {"local_description": "Must not save", "upstream_devices": value}
+                )
+                self.assertEqual(status, 400, body)
+                self.assertEqual(self.conn.execute("SELECT * FROM localhosts").fetchall(), before)
+
+    def test_upstream_rename_reclassification_and_deletion(self):
+        self.conn.executemany(
+            "INSERT INTO localhosts (ip_address, mac_address, icon) VALUES (?, ?, ?)",
+            [
+                ("192.0.2.4", "AA:BB:CC:DD:EE:04", "WIFI_ACCESS_POINT"),
+                (None, "AA:BB:CC:DD:EE:05", "WIFI_ACCESS_POINT"),
+            ],
+        )
+        self.assertEqual(
+            self.update({"upstream_devices": ["192.0.2.4", "AA:BB:CC:DD:EE:05"]})[0],
+            200,
+        )
+        self.assertEqual(
+            self.update({"ip_address": "192.0.2.5", "icon": "WIFI_ACCESS_POINT"}, ip="192.0.2.4")[0],
+            200,
+        )
+        self.assertEqual(
+            localhosts.get_localhost("192.0.2.40")["upstream_devices"],
+            ["192.0.2.5", "AA:BB:CC:DD:EE:05"],
+        )
+        self.assertEqual(
+            self.update({"local_description": "Mesh"}, ip="AA:BB:CC:DD:EE:05")[0], 200
+        )
+        self.assertIsNone(localhosts.get_localhost("AA:BB:CC:DD:EE:05")["ip_address"])
+        self.assertEqual(
+            self.update({"ip_address": "192.0.2.6", "mac_address": "AA:BB:CC:DD:EE:05"}, ip="AA:BB:CC:DD:EE:05")[0],
+            200,
+        )
+        self.assertEqual(
+            localhosts.get_localhost("192.0.2.40")["upstream_devices"],
+            ["192.0.2.5", "192.0.2.6"],
+        )
+        self.assertEqual(self.update({"icon": "DESKTOP"}, ip="192.0.2.5")[0], 200)
+        self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], ["192.0.2.6"])
+        self.assertTrue(localhosts.delete_localhost("AA:BB:CC:DD:EE:05"))
+        self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], [])
+
+    def test_upstream_api_deletion_and_failures(self):
+        self.conn.execute(
+            "INSERT INTO localhosts (ip_address, icon) VALUES ('192.0.2.4', 'ROUTER')"
+        )
+        self.assertEqual(self.update({"upstream_devices": ["192.0.2.4"]})[0], 200)
+        for sql in [
+            "CREATE TABLE IF NOT EXISTS alerts (ip_address TEXT)",
+            "CREATE TABLE IF NOT EXISTS allflows (src_ip TEXT, dst_ip TEXT)",
+            "CREATE TABLE IF NOT EXISTS dnsqueries (client_ip TEXT)",
+        ]:
+            self.conn.execute(sql)
+        self.assertEqual(self.request("DELETE", "/api/localhosts/192.0.2.4")[0], 200)
+        self.assertEqual(localhosts.get_localhost("192.0.2.40")["upstream_devices"], [])
+        with patch("src.database.localhosts.connect_to_db", return_value=None):
+            self.assertEqual(self.request("GET", "/api/localhosts/upstream-devices")[0], 500)
+            self.assertEqual(self.request("GET", "/api/localhosts")[0], 500)
+            self.assertEqual(self.request("GET", "/api/localhosts/192.0.2.40")[0], 500)
+        self.conn.execute(
+            "UPDATE localhosts SET upstream_devices = 'invalid' WHERE ip_address = '192.0.2.40'"
+        )
+        for path in ("/api/localhosts", "/api/localhosts/192.0.2.40"):
+            self.assertEqual(self.request("GET", path)[0], 500)
+
+    def test_upstream_migration_is_repeatable_and_preserves_rows(self):
+        self.conn.execute("DROP TABLE localhosts")
+        self.conn.execute("CREATE TABLE localhosts (ip_address TEXT PRIMARY KEY, icon TEXT)")
+        self.conn.execute("INSERT INTO localhosts VALUES ('192.0.2.1', 'ROUTER')")
+        self.conn.commit()
+        self.assertTrue(common.update_database_schema("24", "25"))
+        self.assertTrue(common.update_database_schema("24", "25"))
+        self.assertEqual(
+            self.conn.execute("SELECT * FROM localhosts").fetchall(),
+            [("192.0.2.1", "ROUTER", "[]")],
+        )
+        with patch("src.database.common.connect_to_db", return_value=None):
+            self.assertFalse(common.update_database_schema("24", "25"))
+
+    def test_upstream_assignments_persist_across_connections(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "localhosts.db"
+            with closing(sqlite3.connect(path)) as conn:
+                with conn:
+                    conn.executescript(CONST_CREATE_LOCALHOSTS_SQL)
+                    conn.executemany(
+                        "INSERT INTO localhosts (ip_address, icon) VALUES (?, ?)",
+                        [("192.0.2.1", "ROUTER"), ("192.0.2.2", "DESKTOP")],
+                    )
+            with patch(
+                "src.database.localhosts.connect_to_db",
+                side_effect=lambda table: sqlite3.connect(path),
+            ), patch(
+                "src.database.localhosts.disconnect_from_db",
+                side_effect=lambda conn: conn.close(),
+            ):
+                localhosts.classify_localhost(
+                    "192.0.2.2", upstream_devices=["192.0.2.1"]
+                )
+                self.assertEqual(
+                    localhosts.get_localhost("192.0.2.2")["upstream_devices"],
+                    ["192.0.2.1"],
+                )
+                localhosts.classify_localhost(
+                    "192.0.2.3", identifier="192.0.2.1"
+                )
+                self.assertEqual(
+                    localhosts.get_localhost("192.0.2.2")["upstream_devices"],
+                    ["192.0.2.3"],
+                )
 
 
 if __name__ == "__main__":

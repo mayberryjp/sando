@@ -142,7 +142,9 @@ class HttpNotificationTimeoutTests(unittest.TestCase):
         ), patch(
             "src.utils.locallogging.SITE",
             "TEST",
-        ), patch("requests.post") as mock_post, patch(
+        ), patch(
+            "requests.post"
+        ) as mock_post, patch(
             "src.utils.locallogging.insert_action_detached"
         ) as insert_action:
             log_error(logger, "[ERROR] Failed to download country blocks CSV: 429")

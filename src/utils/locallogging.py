@@ -119,9 +119,7 @@ def log_error(logger, message):
                     "timestamp": timestamp,
                     "site": SITE,
                     "line_number": line_number,
-                    "machine_unique_identifier": config_dict[
-                        "MachineUniqueIdentifier"
-                    ],
+                    "machine_unique_identifier": config_dict["MachineUniqueIdentifier"],
                 }
                 response = requests.post(url, json=payload, timeout=60)
                 if response.status_code == 200:
@@ -133,7 +131,8 @@ def log_error(logger, message):
                     )
             except Exception as e:
                 log_warn(
-                    logger, f"[WARN] Failed to send error report to cloud API {url}: {e}"
+                    logger,
+                    f"[WARN] Failed to send error report to cloud API {url}: {e}",
                 )
     if SITE == "TESTPPE":
         exit(0)

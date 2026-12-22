@@ -14,6 +14,50 @@ from src.database.core import connect_to_db, disconnect_from_db
 from src.utils.locallogging import log_error, log_info, log_warn
 
 _UNSET = object()
+UPSTREAM_DEVICE_CATEGORIES = (
+    "FIREWALL",
+    "NETWORK_SWITCH",
+    "ROUTER",
+    "WIFI_ACCESS_POINT",
+)
+
+
+class InvalidUpstreamDataError(RuntimeError):
+    """Stored upstream assignments cannot be decoded."""
+
+
+def _decode_upstream_devices(value):
+    try:
+        devices = json.loads(value)
+    except (TypeError, json.JSONDecodeError) as e:
+        raise InvalidUpstreamDataError("Invalid stored upstream_devices") from e
+    if not isinstance(devices, list) or any(
+        not isinstance(device, str) or not device for device in devices
+    ):
+        raise InvalidUpstreamDataError("Invalid stored upstream_devices")
+    return devices
+
+
+def _update_upstream_references(conn, old_identifiers, new_identifier):
+    """Replace or remove references after an inventory device changes."""
+    old_identifiers = {identifier for identifier in old_identifiers if identifier}
+    if not old_identifiers:
+        return
+    for rowid, value in conn.execute(
+        "SELECT rowid, upstream_devices FROM localhosts WHERE upstream_devices != '[]'"
+    ).fetchall():
+        devices = _decode_upstream_devices(value)
+        if not old_identifiers.intersection(devices):
+            continue
+        updated = []
+        for device in devices:
+            replacement = new_identifier if device in old_identifiers else device
+            if replacement and replacement not in updated:
+                updated.append(replacement)
+        conn.execute(
+            "UPDATE localhosts SET upstream_devices = ? WHERE rowid = ?",
+            (json.dumps(updated), rowid),
+        )
 
 
 def add_connected_network_details(hosts):
@@ -69,6 +113,27 @@ def get_docker_hosts():
         disconnect_from_db(conn)
 
 
+def get_upstream_devices():
+    """Return inventory devices eligible to be selected as upstream devices."""
+    conn = connect_to_db("localhosts")
+    if conn is None:
+        raise sqlite3.OperationalError("Unable to connect to localhosts database")
+    try:
+        cursor = conn.execute(
+            """
+            SELECT ip_address, mac_address, local_description, icon
+            FROM localhosts
+            WHERE icon IN (?, ?, ?, ?) AND (ip_address IS NOT NULL OR mac_address IS NOT NULL)
+            ORDER BY ip_address, mac_address
+            """,
+            UPSTREAM_DEVICE_CATEGORIES,
+        )
+        columns = [column[0] for column in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+    finally:
+        disconnect_from_db(conn)
+
+
 def get_available_ip_address(network: ipaddress.IPv4Network) -> Optional[str]:
     """Return the lowest IPv4 host absent from inventory and configured routers.
 
@@ -116,8 +181,8 @@ def get_localhost_by_ip(ip_address):
         ip_address (str): The IP address of the localhost to retrieve.
 
     Returns:
-        dict: A dictionary containing all columns for the specified localhost,
-              or None if the localhost is not found or an error occurs.
+        tuple: The record columns, or None if the localhost is not found.
+            Database errors are raised to the caller.
     """
     logger = logging.getLogger(__name__)
 
@@ -125,8 +190,7 @@ def get_localhost_by_ip(ip_address):
         # Connect to the localhosts database
         conn = connect_to_db("localhosts")
         if not conn:
-            log_error(logger, "[ERROR] Unable to connect to localhosts database.")
-            return None
+            raise sqlite3.OperationalError("Unable to connect to localhosts database")
 
         cursor = conn.cursor()
 
@@ -136,7 +200,7 @@ def get_localhost_by_ip(ip_address):
                    mac_address, mac_vendor, dhcp_hostname, dns_hostname, os_fingerprint,
                    lease_hostname, lease_hwaddr, lease_clientid, acknowledged, local_description, icon,
                    tags, threat_score, alerts_enabled, management_link, last_seen, last_dhcp_discover, whitelisted,
-                   total_packets_src, total_packets_dst, total_bytes_src, total_bytes_dst, ip6_address, alert_if_offline, domain_name, docker_host
+                   total_packets_src, total_packets_dst, total_bytes_src, total_bytes_dst, ip6_address, alert_if_offline, domain_name, docker_host, upstream_devices
             FROM localhosts
             WHERE ip_address = ? OR mac_address = ?
         """
@@ -152,20 +216,22 @@ def get_localhost_by_ip(ip_address):
             log_info(logger, f"[INFO] No localhost found with IP address: {ip_address}")
             return None
 
-        return row
+        return (*row[:-1], _decode_upstream_devices(row[-1]))
 
+    except InvalidUpstreamDataError:
+        raise
     except sqlite3.Error as e:
         log_error(
             logger,
             f"[ERROR] Database error while retrieving localhost with IP {ip_address}: {e}",
         )
-        return None
+        raise
     except Exception as e:
         log_error(
             logger,
             f"[ERROR] Unexpected error while retrieving localhost with IP {ip_address}: {e}",
         )
-        return None
+        raise
     finally:
         if "conn" in locals() and conn:
             disconnect_from_db(conn)
@@ -176,15 +242,15 @@ def get_localhosts_all():
     Retrieve all localhost records with complete details from the localhosts database.
 
     Returns:
-        list: A list of dictionaries containing all columns for each localhost entry,
-              or an empty list if an error occurs.
+        list: A list of dictionaries containing all columns for each localhost entry.
+            Database errors are raised to the caller.
     """
     logger = logging.getLogger(__name__)
     conn = connect_to_db("localhosts")
 
     if not conn:
         log_error(logger, "[ERROR] Unable to connect to localhosts database")
-        return []
+        raise sqlite3.OperationalError("Unable to connect to localhosts database")
 
     try:
         cursor = conn.cursor()
@@ -192,7 +258,7 @@ def get_localhosts_all():
             SELECT ip_address, first_seen, original_flow,
                    mac_address, mac_vendor, dhcp_hostname, dns_hostname, os_fingerprint,
                    lease_hostname, lease_hwaddr, lease_clientid, acknowledged, local_description, icon, tags, threat_score, alerts_enabled, management_link, last_seen, last_dhcp_discover, whitelisted,
-                   total_packets_src, total_packets_dst, total_bytes_src, total_bytes_dst, ip6_address, alert_if_offline, domain_name, docker_host
+                   total_packets_src, total_packets_dst, total_bytes_src, total_bytes_dst, ip6_address, alert_if_offline, domain_name, docker_host, upstream_devices
             FROM localhosts
         """
         cursor.execute(query)
@@ -205,6 +271,10 @@ def get_localhosts_all():
         localhosts = []
         for row in rows:
             localhost_dict = dict(zip(columns, row))
+            if "upstream_devices" in localhost_dict:
+                localhost_dict["upstream_devices"] = _decode_upstream_devices(
+                    localhost_dict["upstream_devices"]
+                )
             localhosts.append(localhost_dict)
 
         log_info(
@@ -213,7 +283,7 @@ def get_localhosts_all():
         )
     except sqlite3.Error as e:
         log_error(logger, f"[ERROR] Failed to retrieve localhost records: {e}")
-        return []
+        raise
     finally:
         disconnect_from_db(conn)
 
@@ -388,12 +458,13 @@ def insert_localhost_basic(ip_address, original_flow=None):
 
 def classify_localhost(
     ip_address,
-    description,
-    icon,
-    management_link,
-    mac_address,
+    description=_UNSET,
+    icon=_UNSET,
+    management_link=_UNSET,
+    mac_address=_UNSET,
     *,
     docker_host=_UNSET,
+    upstream_devices=_UNSET,
     identifier=None,
 ):
     """
@@ -406,6 +477,7 @@ def classify_localhost(
         management_link (str): Management link for the device
         mac_address (str, optional): The MAC address to update (if provided)
         docker_host: Server inventory IP, None to clear, or omitted to preserve.
+        upstream_devices: Inventory IPs or MACs, [] to clear, or omitted to preserve.
         identifier: Original IP or MAC when changing the device's IP, including
             DHCP-discovered devices without an IP.
 
@@ -422,12 +494,17 @@ def classify_localhost(
         cursor = conn.cursor()
 
         # Ensure MAC address is saved as uppercase
-        mac_address_upper = mac_address.upper() if mac_address else None
+        mac_address_upper = (
+            mac_address.upper() if mac_address is not _UNSET and mac_address else None
+        )
         identifier = identifier or ip_address
         with conn:
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             cursor.execute(
                 """
-                SELECT rowid, ip_address, icon, docker_host FROM localhosts
+                SELECT rowid, ip_address, icon, docker_host, mac_address, upstream_devices,
+                       local_description, management_link FROM localhosts
                 WHERE ip_address = ? OR mac_address = ? OR mac_address = ?
                 """,
                 (identifier, identifier, mac_address_upper),
@@ -435,8 +512,27 @@ def classify_localhost(
             current = cursor.fetchone()
             if current is None:
                 raise LookupError(f"No local host found with IP or MAC: {identifier}")
-            host_rowid, old_ip, current_icon, current_docker_host = current
-            icon = current_icon if icon is None else icon
+            (
+                host_rowid,
+                old_ip,
+                current_icon,
+                current_docker_host,
+                old_mac,
+                current_upstream,
+                current_description,
+                current_management_link,
+            ) = current
+            if ip_address == identifier == old_mac:
+                ip_address = old_ip
+            if mac_address is _UNSET:
+                mac_address_upper = old_mac
+            if ip_address is None and mac_address_upper is None:
+                raise ValueError("A device must have an IP or MAC address")
+            description = current_description if description is _UNSET else description
+            management_link = (
+                current_management_link if management_link is _UNSET else management_link
+            )
+            icon = current_icon if icon is _UNSET or icon is None else icon
             if icon == "DOCKER CONTAINER":
                 icon = "DOCKER_CONTAINER"
             if docker_host is _UNSET:
@@ -466,11 +562,48 @@ def classify_localhost(
                         "docker_host must reference a local LINUX_SERVER or WINDOWS_SERVER"
                     )
 
+            if upstream_devices is _UNSET:
+                upstream_devices = _decode_upstream_devices(current_upstream)
+            else:
+                if not isinstance(upstream_devices, list):
+                    raise ValueError(
+                        "upstream_devices must be a list of device IPs or MACs"
+                    )
+                validated = []
+                for device in upstream_devices:
+                    if not isinstance(device, str) or not device:
+                        raise ValueError(
+                            "Each upstream device must be a device IP or MAC"
+                        )
+                    cursor.execute(
+                        """
+                        SELECT rowid, ip_address, mac_address, icon FROM localhosts
+                        WHERE ip_address = ? OR mac_address = ?
+                        """,
+                        (device, device),
+                    )
+                    matches = cursor.fetchall()
+                    if len(matches) > 1:
+                        raise ValueError("Upstream device identifier is ambiguous")
+                    match = matches[0] if matches else None
+                    if match is None or match[3] not in UPSTREAM_DEVICE_CATEGORIES:
+                        raise ValueError(
+                            "Each upstream device must be an eligible inventory device"
+                        )
+                    if match[0] == host_rowid:
+                        raise ValueError("A device cannot be its own upstream device")
+                    canonical = match[1] or match[2]
+                    if canonical in validated:
+                        raise ValueError("upstream_devices cannot contain duplicates")
+                    validated.append(canonical)
+                upstream_devices = validated
+
             cursor.execute(
                 """
                 UPDATE localhosts
                 SET local_description = ?, icon = ?, acknowledged = 1,
-                    management_link = ?, mac_address = ?, ip_address = ?, docker_host = ?
+                    management_link = ?, mac_address = ?, ip_address = ?, docker_host = ?,
+                    upstream_devices = ?
                 WHERE rowid = ?
                 """,
                 (
@@ -480,6 +613,7 @@ def classify_localhost(
                     mac_address_upper,
                     ip_address,
                     docker_host,
+                    json.dumps(upstream_devices),
                     host_rowid,
                 ),
             )
@@ -489,6 +623,13 @@ def classify_localhost(
                     ip_address if icon in ("LINUX_SERVER", "WINDOWS_SERVER") else None,
                     old_ip,
                 ),
+            )
+            _update_upstream_references(
+                conn,
+                (old_ip, old_mac),
+                (ip_address or mac_address_upper)
+                if icon in UPSTREAM_DEVICE_CATEGORIES
+                else None,
             )
 
         log_info(
@@ -530,8 +671,16 @@ def delete_localhost_database(ip_address):
             return None
 
         cursor = conn.cursor()
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
 
         # Delete the localhost record
+        cursor.execute(
+            "SELECT ip_address, mac_address FROM localhosts WHERE ip_address = ? OR mac_address = ?",
+            (ip_address, ip_address),
+        )
+        for identifiers in cursor.fetchall():
+            _update_upstream_references(conn, identifiers, None)
         cursor.execute(
             """
             UPDATE localhosts SET docker_host = NULL
@@ -546,8 +695,8 @@ def delete_localhost_database(ip_address):
             (ip_address, ip_address),
         )
         localhost_deleted = cursor.rowcount > 0
+        conn.commit()
         if localhost_deleted:
-            conn.commit()
             log_info(
                 logger, f"[INFO] Successfully deleted localhost with IP: {ip_address}"
             )
@@ -607,11 +756,15 @@ def delete_localhost_database(ip_address):
         return localhost_deleted
 
     except sqlite3.Error as e:
+        if "conn" in locals() and conn:
+            conn.rollback()
         log_error(
             logger, f"[ERROR] Database error while deleting localhost {ip_address}: {e}"
         )
         return None
     except Exception as e:
+        if "conn" in locals() and conn:
+            conn.rollback()
         log_error(
             logger,
             f"[ERROR] Unexpected error while deleting localhost {ip_address}: {e}",
@@ -1014,7 +1167,7 @@ def get_localhost(identifier):
         query = """
             SELECT ip_address, first_seen, original_flow,
                    mac_address, mac_vendor, dhcp_hostname, dns_hostname, os_fingerprint,
-                   lease_hostname, lease_hwaddr, lease_clientid, acknowledged, local_description, icon, tags, threat_score, alerts_enabled, management_link, ip6_address, alert_if_offline, docker_host
+                   lease_hostname, lease_hwaddr, lease_clientid, acknowledged, local_description, icon, tags, threat_score, alerts_enabled, management_link, ip6_address, alert_if_offline, docker_host, upstream_devices
             FROM localhosts
             WHERE ip_address = ? OR mac_address = ?
         """
@@ -1026,6 +1179,11 @@ def get_localhost(identifier):
 
         columns = [column[0] for column in cursor.description]
         localhost = dict(zip(columns, row))
+        localhost["upstream_devices"] = _decode_upstream_devices(
+            localhost["upstream_devices"]
+        )
+    except InvalidUpstreamDataError:
+        raise
     except Exception as e:
         log_error(logger, f"[ERROR] Error retrieving localhost: {e}")
         return None
@@ -1049,6 +1207,14 @@ def delete_localhost(identifier):
             return False
 
         cursor = conn.cursor()
+        if not conn.in_transaction:
+            conn.execute("BEGIN IMMEDIATE")
+        cursor.execute(
+            "SELECT ip_address, mac_address FROM localhosts WHERE ip_address = ? OR mac_address = ?",
+            (identifier, identifier),
+        )
+        for identifiers in cursor.fetchall():
+            _update_upstream_references(conn, identifiers, None)
         cursor.execute(
             """
             UPDATE localhosts SET docker_host = NULL
@@ -1063,8 +1229,8 @@ def delete_localhost(identifier):
             (identifier, identifier),
         )
         localhost_deleted = cursor.rowcount > 0
+        conn.commit()
         if localhost_deleted:
-            conn.commit()
             log_info(
                 logger,
                 f"[INFO] Successfully deleted localhost with IP or MAC: {identifier}",
@@ -1077,11 +1243,15 @@ def delete_localhost(identifier):
         return localhost_deleted
 
     except sqlite3.Error as e:
+        if "conn" in locals() and conn:
+            conn.rollback()
         log_error(
             logger, f"[ERROR] Database error while deleting localhost {identifier}: {e}"
         )
         return False
     except Exception as e:
+        if "conn" in locals() and conn:
+            conn.rollback()
         log_error(
             logger,
             f"[ERROR] Unexpected error while deleting localhost {identifier}: {e}",
@@ -1362,6 +1532,7 @@ def get_localhost_as_dict(ip_address):
         "alert_if_offline",
         "domain_name",
         "docker_host",
+        "upstream_devices",
     ]
     localhost = dict(zip(columns, row))
     add_connected_network_details([localhost])

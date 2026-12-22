@@ -138,9 +138,7 @@ class AsnDownloadFailureTests(unittest.TestCase):
                 patch.object(
                     ipasn.requests,
                     "get",
-                    side_effect=ipasn.requests.ConnectionError(
-                        "DNS lookup timed out"
-                    ),
+                    side_effect=ipasn.requests.ConnectionError("DNS lookup timed out"),
                 )
             )
             stack.enter_context(patch.object(ipasn.time, "sleep"))

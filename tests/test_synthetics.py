@@ -548,11 +548,15 @@ class SyntheticTests(unittest.TestCase):
             [(first_id,)],
         )
         self.assertEqual(
-            self.query("newflows", "SELECT src_port, packets FROM newflows ORDER BY src_port"),
+            self.query(
+                "newflows", "SELECT src_port, packets FROM newflows ORDER BY src_port"
+            ),
             [(51000, 3), (51002, 3)],
         )
         self.assertEqual(
-            self.query("senderstats", "SELECT packet_count, flow_count FROM senderstats"),
+            self.query(
+                "senderstats", "SELECT packet_count, flow_count FROM senderstats"
+            ),
             [(2, 2)],
         )
 

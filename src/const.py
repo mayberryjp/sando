@@ -64,7 +64,7 @@ CONST_TEST_SOURCE_DB = ["/database/test_source_1.db"]
 CONST_SITE = "TESTPPE"
 CONST_LINK_LOCAL_RANGE = ["169.254.0.0/16", "fe80::/10"]
 CONST_REINITIALIZE_DB = 0
-CONST_DATABASE_SCHEMA_VERSION = 24
+CONST_DATABASE_SCHEMA_VERSION = 25
 CONST_CREATE_DBPERFORMANCE_SQL = """
             CREATE TABLE IF NOT EXISTS dbperformance (
                 id INTEGER PRIMARY KEY,
@@ -356,7 +356,8 @@ CONST_CREATE_LOCALHOSTS_SQL = """
         ip6_address TEXT,
         alert_if_offline INTEGER DEFAULT 1,
         domain_name TEXT,
-        docker_host TEXT
+        docker_host TEXT,
+        upstream_devices TEXT NOT NULL DEFAULT '[]'
     );
     CREATE INDEX IF NOT EXISTS idx_localhosts_mac_address ON localhosts (mac_address);
 """
