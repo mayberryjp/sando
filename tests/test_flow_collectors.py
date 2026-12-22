@@ -991,6 +991,30 @@ class FlowCollectorTests(unittest.TestCase):
             self.query("senderstats", "SELECT COUNT(*) FROM senderstats"), [(0,)]
         )
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "requires local timezone switching")
+    def test_sender_half_hour_dst_transitions(self):
+        try:
+            with patch.dict(os.environ, TZ="Australia/Lord_Howe"):
+                time.tzset()
+                for arrival, expected in (
+                    ("2026-04-05T01:45:00+11:00", "2026-04-05T01:00:00+11:00"),
+                    ("2026-04-05T01:45:00+10:30", "2026-04-05T01:30:00+10:30"),
+                    ("2026-10-04T02:45:00+11:00", "2026-10-04T02:30:00+11:00"),
+                ):
+                    received = datetime.fromisoformat(arrival).timestamp()
+                    with self.subTest(arrival=arrival), patch(
+                        "src.database.senderstats.time.time", return_value=received
+                    ):
+                        hour = get_sender_stats_hour(received)
+                        counts = {"packet_count": 1, "flow_count": 1, "error_count": 0}
+                        update_sender_stats({("10.0.20.4", hour): counts}, "netflow")
+                        status, body = self.sender_api_get()
+                        self.assertEqual(status, 200)
+                        self.assertEqual(body["stats"][0]["timestamp"], expected)
+                        self.assertEqual(hour, datetime.fromisoformat(expected).timestamp())
+        finally:
+            time.tzset()
+
     def sender_api_get(self, query=""):
         app = Bottle()
         setup_senderstats_routes(app)

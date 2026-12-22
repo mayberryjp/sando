@@ -15,7 +15,21 @@ def _connect():
 
 def get_sender_stats_hour(timestamp: float) -> int:
     local_time = datetime.fromtimestamp(timestamp).astimezone()
-    return int(local_time.replace(minute=0, second=0, microsecond=0).timestamp())
+    start = int(local_time.replace(minute=0, second=0, microsecond=0).timestamp())
+    offset = local_time.utcoffset()
+    if datetime.fromtimestamp(start).astimezone().utcoffset() == offset:
+        return start
+
+    # A partial-hour transition can skip :00 or repeat only part of the hour.
+    # Find the first second of this occurrence with the arrival's UTC offset.
+    end = int(timestamp)
+    while end - start > 1:
+        middle = (start + end) // 2
+        if datetime.fromtimestamp(middle).astimezone().utcoffset() == offset:
+            end = middle
+        else:
+            start = middle
+    return end
 
 
 def _expire(conn):
