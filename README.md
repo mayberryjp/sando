@@ -544,9 +544,26 @@ process restart, and malformed packets remain rejected rather than retried
 individually.
 
 Real-flow detector failures are logged without preventing synthetic processing.
-Geolocation and reputation data are loaded once per synthetic processing run and
-shared across its probes; the next run reloads them. Failed synthetic detections
-still remain pending for retry.
+Enabled geolocation and reputation snapshots are loaded and validated once per
+processor cycle, shared by real flows and probes, and reloaded on the next cycle.
+Invalid CIDRs, encoded IP numbers, or ranges inconsistent with their CIDR reject
+the entire affected snapshot, with the table, network key, field and escaped
+value in the diagnostic. No corrupt rows are silently skipped or automatically
+repaired. A clean SQLite integrity check alone does not validate field contents.
+Missing or corrupt reference data logs incomplete detection coverage and skips
+only the dependent real-flow stages; unrelated stages continue. Synthetic probes
+are deferred until all enabled reference snapshots are available, rather than
+being acknowledged with incomplete coverage. Failed loads are cached for the
+cycle instead of repeated for each probe.
+
+Each cycle retrieves at most **100 pending probes** and spends at most **30 seconds
+starting probe work**, checked between probes; an in-flight detector is allowed
+to finish. Real flows run first, and are not subject to the probe limit. A rotating
+probe-ID cursor prevents individual failed probes from monopolizing subsequent
+batches. The cursor resets on processor restart, but pending records remain
+durable. Deferred, failed and unattempted probes stay queued under the existing
+retention policy. The processor's configured interval is the pause after a cycle,
+not a deadline for the cycle itself.
 
 Offline-host, bandwidth-anomaly and dead-connection detections run only against
 normal real history; probes **do not certify historical/stateful detection

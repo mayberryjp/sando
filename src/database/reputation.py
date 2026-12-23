@@ -3,7 +3,7 @@ import sqlite3
 
 from src.database.core import connect_to_db, disconnect_from_db, replace_all_records
 from src.utils.locallogging import log_error
-from src.utils.network import decode_ip_number, encode_network_range
+from src.utils.network import decode_network_range, encode_network_range
 
 
 def insert_reputation(network, start_ip, end_ip, netmask):
@@ -60,7 +60,10 @@ def get_all_reputation_records():
     Retrieve all reputation records from the database.
 
     Returns:
-        List of tuples containing reputation records or None if there's an error
+        List of validated records or None on a database error.
+
+    Raises:
+        ValueError: A corrupt row, identifying its table, network key and field.
     """
     logger = logging.getLogger(__name__)
     table_name = "reputationlist"
@@ -72,16 +75,13 @@ def get_all_reputation_records():
 
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT network, start_ip, end_ip, netmask FROM reputationlist")
-        results = cursor.fetchall()
+        cursor.execute(
+            """SELECT network, start_ip, end_ip, netmask
+               FROM reputationlist NOT INDEXED"""
+        )
         return [
-            (
-                network,
-                decode_ip_number(start),
-                decode_ip_number(end),
-                decode_ip_number(mask),
-            )
-            for network, start, end, mask in results
+            decode_network_range(network, start, end, mask, source=table_name)
+            for network, start, end, mask in cursor
         ]
     except sqlite3.Error as e:
         log_error(logger, f"[ERROR] Error retrieving reputation records: {e}")

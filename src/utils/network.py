@@ -73,6 +73,37 @@ def decode_ip_number(value):
     )
 
 
+def decode_network_range(network, start_ip, end_ip, netmask, *, source):
+    """Reject a corrupt reference row rather than returning a partial snapshot."""
+    try:
+        net = ipaddress.ip_network(network)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            f"Invalid {source} record network={network!r}, "
+            f"field=network, value={network!r}: {exc}"
+        ) from exc
+
+    decoded = []
+    for field, value, expected in (
+        ("start_ip", start_ip, (int(net.network_address),)),
+        ("end_ip", end_ip, (int(net.broadcast_address),)),
+        ("netmask", netmask, (net.prefixlen, int(net.netmask))),
+    ):
+        try:
+            if not isinstance(value, (int, str)):
+                raise ValueError("expected an integer or encoded IP number")
+            number = decode_ip_number(value)
+            if number not in expected:
+                raise ValueError("value does not match the CIDR")
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                f"Invalid {source} record network={network!r}, "
+                f"field={field}, value={value!r}: {exc}"
+            ) from exc
+        decoded.append(number)
+    return (network, *decoded)
+
+
 def encode_network_range(network, start_ip, end_ip, netmask):
     version = ipaddress.ip_network(network, strict=False).version
     return (

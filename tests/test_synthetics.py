@@ -722,6 +722,197 @@ class SyntheticTests(unittest.TestCase):
             [(4, 4)],
         )
 
+    def test_shared_enrichment_failure_is_isolated_and_retried_next_cycle(self):
+        self.config.update(
+            GeolocationFlowsDetection=1,
+            ReputationListDetection=1,
+            AlertOnCustomTags=1,
+        )
+        self.configure()
+        for port in (51000, 51001, 51002):
+            _, packet = self.register(record={**self.record, "src_port": port})
+            self.ingest("netflow", packet)
+        self.ingest("netflow", packet, ("127.0.0.1", 52001))
+        with patch(
+            "src.utils.detections.load_geolocation_data",
+            side_effect=ValueError("geolocation network='bad', field=start_ip"),
+        ) as geo, patch(
+            "src.utils.detections.load_reputation_data", return_value=[]
+        ) as reputation, patch(
+            "src.utils.detections.detect_geolocation_flows"
+        ) as geo_detector, patch(
+            "src.utils.detections.detect_reputation_flows"
+        ) as reputation_detector, patch(
+            "src.utils.detections.detect_custom_tag"
+        ) as custom, patch("src.utils.detections.log_warn") as warning, patch(
+            "src.utils.detections.log_error"
+        ) as error:
+            process_data()
+            geo.assert_called_once()
+            reputation.assert_called_once()
+            geo_detector.assert_not_called()
+            reputation_detector.assert_called_once()
+            custom.assert_called_once()
+            error.assert_called_once()
+            self.assertIn("coverage incomplete", error.call_args.args[1])
+            self.assertTrue(
+                any("field=start_ip" in c.args[1] for c in warning.call_args_list)
+            )
+            self.assertEqual(
+                len(get_new_flows()), 3, "Incomplete probes must stay pending"
+            )
+            self.assertEqual(
+                self.query("synthetics", "SELECT SUM(processed) FROM synthetics"),
+                [(0,)],
+            )
+            self.assertEqual(
+                self.query("allflows", "SELECT COUNT(*) FROM allflows"), [(1,)]
+            )
+            geo.side_effect = None
+            geo.return_value = []
+            process_data()
+            self.assertEqual(geo.call_count, 2)
+            self.assertEqual(reputation.call_count, 2)
+            self.assertEqual(geo_detector.call_count, 3)
+            self.assertEqual(reputation_detector.call_count, 4)
+        self.assertEqual(get_new_flows(), [])
+        self.assertEqual(
+            self.query("synthetics", "SELECT SUM(processed) FROM synthetics"), [(3,)]
+        )
+
+    def test_missing_reference_snapshot_is_not_successful_empty_coverage(self):
+        for key, loader, detector in (
+            (
+                "GeolocationFlowsDetection",
+                "load_geolocation_data",
+                "detect_geolocation_flows",
+            ),
+            (
+                "ReputationListDetection",
+                "load_reputation_data",
+                "detect_reputation_flows",
+            ),
+        ):
+            for missing in (None, False):
+                with self.subTest(key=key, missing=missing), patch(
+                    f"src.utils.detections.{loader}", return_value=missing
+                ) as load, patch(
+                    f"src.utils.detections.{detector}"
+                ) as unavailable, patch(
+                    "src.utils.detections.detect_custom_tag"
+                ) as independent:
+                    config = {key: 1, "AlertOnCustomTags": 1}
+                    cache = {}
+                    self.assertIs(run_detectors([], config, enrichment=cache), False)
+                    independent.assert_called_once()
+                    with self.assertRaisesRegex(RuntimeError, key):
+                        with synthetic_execution():
+                            run_detectors([], config, synthetic=True, enrichment=cache)
+                    load.assert_called_once()
+                    unavailable.assert_not_called()
+
+    def test_synthetic_batch_limit_rotates_past_failed_probes(self):
+        self.config.update(
+            NewHostsDetection=0, NewOutboundDetection=0, AlertOnCustomTags=1
+        )
+        self.configure()
+        ports = {}
+        for port in range(51000, 51005):
+            probe_id, packet = self.register(record={**self.record, "src_port": port})
+            ports[probe_id] = port
+            self.ingest("netflow", packet)
+        failed_probe = min(ports)
+        attempts = []
+
+        def detector(rows, config):
+            attempts.append(rows[0][2])
+            if rows[0][2] == ports[failed_probe]:
+                return False
+
+        with patch(
+            "src.utils.detections.CONST_SYNTHETICS_PROCESS_BATCH_SIZE", 2
+        ), patch("src.utils.detections._last_synthetic_probe_id", ""), patch(
+            "src.utils.detections.detect_custom_tag", side_effect=detector
+        ):
+            for expected_pending in (4, 2, 1):
+                previous_attempts = len(attempts)
+                process_data()
+                self.assertEqual(len(attempts) - previous_attempts, 2)
+                self.assertEqual(len(get_new_flows()), expected_pending)
+        self.assertEqual(set(attempts), set(ports.values()))
+        self.assertEqual(get_new_flows()[0].probe_id, failed_probe)
+        self.assertEqual(
+            self.query("synthetics", "SELECT SUM(processed) FROM synthetics"), [(4,)]
+        )
+
+    def test_synthetic_time_budget_defers_remaining_probes_and_preserves_real_work(
+        self,
+    ):
+        for port in (51000, 51001):
+            _, packet = self.register(record={**self.record, "src_port": port})
+            self.ingest("netflow", packet)
+        self.ingest("netflow", packet, ("127.0.0.1", 52001))
+        with patch(
+            "src.utils.detections.time.monotonic", side_effect=[0, 0, 30]
+        ), patch("src.utils.detections._last_synthetic_probe_id", ""), patch(
+            "src.utils.detections.run_detectors"
+        ) as runner, patch("src.utils.detections.log_warn") as warning:
+            process_data()
+            self.assertEqual(runner.call_count, 2, "One real batch and one probe")
+            self.assertTrue(runner.call_args.kwargs["synthetic"])
+            self.assertTrue(
+                any("time budget" in c.args[1] for c in warning.call_args_list)
+            )
+        self.assertEqual(len(get_new_flows()), 1)
+        self.assertEqual(
+            self.query("allflows", "SELECT COUNT(*) FROM allflows"), [(1,)]
+        )
+        self.assertEqual(
+            self.query("synthetics", "SELECT SUM(processed) FROM synthetics"), [(1,)]
+        )
+        process_data()
+        self.assertEqual(get_new_flows(), [])
+
+    def test_bounded_probe_fetch_wraps_without_decoding_unselected_records(self):
+        for port in (51000, 51001, 51002):
+            _, packet = self.register(record={**self.record, "src_port": port})
+            self.ingest("netflow", packet)
+        ids = sorted(row.probe_id for row in get_new_flows())
+        with closing(sqlite3.connect(self.mapping["newflows"])) as conn, conn:
+            conn.execute(
+                "UPDATE synthetic_newflows SET record = ? WHERE probe_id = ?",
+                ("invalid-json", ids[1]),
+            )
+        rows = get_new_flows(synthetic_limit=2, synthetic_after=ids[1])
+        self.assertEqual([row.probe_id for row in rows], [ids[2], ids[0]])
+        self.assertEqual(
+            self.query("newflows", "SELECT COUNT(*) FROM synthetic_newflows"), [(3,)]
+        )
+
+    def test_processor_attempts_at_most_100_probes_per_cycle(self):
+        _, packet = self.register()
+        self.ingest("netflow", packet)
+        hour, record = self.query(
+            "newflows", "SELECT sent_hour,record FROM synthetic_newflows"
+        )[0]
+        with closing(sqlite3.connect(self.mapping["newflows"])) as conn, conn:
+            conn.executemany(
+                """INSERT INTO synthetic_newflows(probe_id,sent_hour,record)
+                   VALUES (?,?,?)""",
+                [(f"extra-{i:03}", hour, record) for i in range(100)],
+            )
+        with patch("src.utils.detections._last_synthetic_probe_id", ""), patch(
+            "src.utils.detections.time.monotonic", return_value=0
+        ), patch("src.utils.detections.run_detectors") as runner, patch(
+            "src.utils.detections.complete_probe", return_value=True
+        ) as complete:
+            process_data()
+        self.assertEqual(runner.call_count, 100)
+        self.assertEqual(complete.call_count, 100)
+        self.assertEqual(
+            self.query("newflows", "SELECT COUNT(*) FROM synthetic_newflows"), [(1,)]
+        )
+
     def test_pipeline_disabled_and_failed_final_stage_do_not_ack(self):
         _, packet = self.register()
         self.ingest("netflow", packet)

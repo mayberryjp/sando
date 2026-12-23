@@ -11,9 +11,12 @@ import requests
 
 from src import const
 from src.database import core
-from src.database.geolocation import replace_geolocation_records
+from src.database.geolocation import get_all_geolocations, replace_geolocation_records
 from src.database.ipasn import replace_asn_records
-from src.database.reputation import replace_reputation_records
+from src.database.reputation import (
+    get_all_reputation_records,
+    replace_reputation_records,
+)
 from src.database.services import create_services_db, replace_services_records
 from src.database.tornodes import replace_tor_nodes
 from src.integrations import geolocation, ipasn, reputation, services, tor
@@ -69,6 +72,58 @@ class ReferenceSnapshotTests(unittest.TestCase):
     def records(self, table):
         with closing(sqlite3.connect(self.mapping[table])) as conn:
             return conn.execute(f"SELECT * FROM {table} ORDER BY 1").fetchall()
+
+    def test_reference_readers_reject_corruption_with_table_key_and_field(self):
+        readers = {
+            "geolocation": get_all_geolocations,
+            "reputationlist": get_all_reputation_records,
+        }
+        corruptions = (
+            ("network", "2602:ffe\x14:c9a::/47"),
+            ("start_ip", "v6\x1a2602ffe40c9a00000000000000000000"),
+            ("start_ip", "v6:2602ffe40c9a00000000000000000001"),
+            ("end_ip", None),
+            ("netmask", -1),
+        )
+        for table, reader in readers.items():
+            for field, value in corruptions:
+                with self.subTest(table=table, field=field, value=value):
+                    row = self.network_row(
+                        "2602:ffe4:c9a::/47", prefix=table == "reputationlist"
+                    )
+                    rows = [self.initial[table][0], row]
+                    if table == "geolocation":
+                        rows[1] = (*row, "United States")
+                    self.assertTrue(self.writers[table](rows))
+                    with closing(sqlite3.connect(self.mapping[table])) as conn, conn:
+                        conn.execute(
+                            f"UPDATE {table} SET {field} = ? WHERE network = ?",
+                            (value, row[0]),
+                        )
+                    before = self.records(table)
+                    with self.assertRaises(ValueError) as error:
+                        reader()
+                    message = str(error.exception)
+                    self.assertIn(table, message)
+                    self.assertIn("network=", message)
+                    self.assertIn(f"field={field}", message)
+                    self.assertIn(repr(value), message)
+                    self.assertEqual(self.records(table), before)
+
+    def test_reference_readers_preserve_ipv4_ipv6_and_legacy_prefix_masks(self):
+        geo_rows = [
+            (*self.network_row("198.51.100.0/24"), "IPv4"),
+            (*self.network_row("2001:db8::/32"), "IPv6"),
+            (*self.network_row("224.0.0.0/4", prefix=True), "Multicast"),
+        ]
+        reputation_rows = [
+            self.network_row(cidr, prefix=True)
+            for cidr in ("198.51.100.0/24", "2001:db8::/32")
+        ]
+        self.assertTrue(replace_geolocation_records(geo_rows))
+        self.assertTrue(replace_reputation_records(reputation_rows))
+        self.assertCountEqual(get_all_geolocations(), geo_rows)
+        self.assertCountEqual(get_all_reputation_records(), reputation_rows)
 
     def import_feed(
         self,

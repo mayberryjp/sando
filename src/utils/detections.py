@@ -1,6 +1,11 @@
 import logging
 import sqlite3
+import time
 
+from src.const import (
+    CONST_SYNTHETICS_PROCESS_BATCH_SIZE,
+    CONST_SYNTHETICS_PROCESS_BUDGET_SECONDS,
+)
 from src.database.allflows import update_all_flows
 from src.database.configuration import get_config_settings
 from src.database.newflows import SyntheticFlowRow, delete_synthetic_flow, get_new_flows
@@ -36,6 +41,8 @@ from src.integrations.reputation import load_reputation_data
 from src.utils.locallogging import log_error, log_info, log_warn
 from src.utils.synthetic_context import synthetic_execution
 
+_last_synthetic_probe_id = ""
+
 
 def run_historical_detectors(config_dict):
     """Run state-based historical detectors once without synthetic-flow history."""
@@ -48,8 +55,41 @@ def run_historical_detectors(config_dict):
             detector(config_dict)
 
 
+def _load_detection_enrichment(config_dict, enrichment):
+    """Cache both usable snapshots and failures for one processor cycle."""
+    unavailable = []
+    for key, loader in (
+        ("GeolocationFlowsDetection", load_geolocation_data),
+        ("ReputationListDetection", load_reputation_data),
+    ):
+        if int(config_dict.get(key, 0)) <= 0:
+            continue
+        if key not in enrichment:
+            try:
+                data = loader()
+                if data is None or data is False:
+                    raise RuntimeError("Reference snapshot could not be loaded")
+                enrichment[key] = data
+            except (
+                sqlite3.Error,
+                ValueError,
+                TypeError,
+                OSError,
+                RuntimeError,
+                ArithmeticError,
+            ) as exc:
+                enrichment[key] = None
+                log_warn(
+                    logging.getLogger(__name__),
+                    f"[WARN] {key} unavailable; detection coverage incomplete: {exc}",
+                )
+        if enrichment[key] is None or enrichment[key] is False:
+            unavailable.append(key)
+    return unavailable
+
+
 def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
-    """One stage runner for real and isolated synthetic execution."""
+    """Run available stages; incomplete coverage never passes a synthetic probe."""
 
     def enabled(key):
         return int(config_dict.get(key, 0)) > 0
@@ -58,16 +98,9 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
         run_historical_detectors(config_dict)
 
     enrichment = {} if enrichment is None else enrichment
-    for key, loader in (
-        ("GeolocationFlowsDetection", load_geolocation_data),
-        ("ReputationListDetection", load_reputation_data),
-    ):
-        if enabled(key) and key not in enrichment:
-            enrichment[key] = loader()
+    unavailable = _load_detection_enrichment(config_dict, enrichment)
     geolocation_data = enrichment.get("GeolocationFlowsDetection")
     reputation_data = enrichment.get("ReputationListDetection")
-    if synthetic and (geolocation_data is False or reputation_data is False):
-        raise RuntimeError("Detection enrichment loading failed")
     if enabled("NewHostsDetection"):
         result = update_local_hosts(rows, config_dict)
         if synthetic and result is False:
@@ -110,7 +143,7 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
         ("AlertOnCustomTags", detect_custom_tag),
     )
     for key, detector in stages:
-        if not enabled(key):
+        if not enabled(key) or key in unavailable:
             continue
         if key == "GeolocationFlowsDetection":
             result = detector(filtered_rows, config_dict, geolocation_data)
@@ -123,8 +156,17 @@ def run_detectors(rows, config_dict, synthetic=False, *, enrichment=None):
         if synthetic and result is False:
             raise RuntimeError(f"{key} failed")
 
+    if unavailable:
+        if synthetic:
+            raise RuntimeError(
+                "Detection coverage incomplete: " + ", ".join(unavailable)
+            )
+        return False
+
 
 def process_data():
+    global _last_synthetic_probe_id
+
     logger = logging.getLogger(__name__)
     log_info(logger, "[INFO] Processing started.")
     config_dict = get_config_settings()
@@ -133,14 +175,28 @@ def process_data():
         return
     if int(config_dict.get("ScheduleProcessor", 0)) != 1:
         return
-    newflows = get_new_flows(clear=int(config_dict.get("CleanNewFlows", 0)) == 1)
+    newflows = get_new_flows(
+        clear=int(config_dict.get("CleanNewFlows", 0)) == 1,
+        synthetic_limit=CONST_SYNTHETICS_PROCESS_BATCH_SIZE,
+        synthetic_after=_last_synthetic_probe_id,
+    )
     real_rows = [row for row in newflows if not isinstance(row, SyntheticFlowRow)]
     synthetic_rows = [row for row in newflows if isinstance(row, SyntheticFlowRow)]
+    enrichment = {}
+    unavailable = []
     try:
+        if newflows:
+            unavailable = _load_detection_enrichment(config_dict, enrichment)
+            if unavailable:
+                log_error(
+                    logger,
+                    "[ERROR] Detection coverage incomplete; unavailable stages: "
+                    + ", ".join(unavailable),
+                )
         if real_rows:
             update_all_flows(real_rows, config_dict)
             update_traffic_stats(real_rows, config_dict)
-            run_detectors(real_rows, config_dict)
+            run_detectors(real_rows, config_dict, enrichment=enrichment)
         else:
             # Historical state is checked even when the pending batch is empty
             # or contains only synthetic probes.
@@ -159,16 +215,35 @@ def process_data():
             logger,
             f"[ERROR] Real-flow processing failed; continuing synthetic probes: {exc}",
         )
-    enrichment = {}
-    for row in synthetic_rows:
-        try:
-            with synthetic_execution():
-                run_detectors([row], config_dict, synthetic=True, enrichment=enrichment)
-            complete_probe(row.probe_id)
-            delete_synthetic_flow(row.probe_id)
-        except Exception as exc:
-            # Leave the transient row for retry; a swallowed detector error also fails the context.
+    if unavailable:
+        if synthetic_rows:
             log_warn(
-                logger, f"[WARN] Synthetic detection failed for {row.probe_id}: {exc}"
+                logger,
+                "[WARN] Synthetic probes deferred until reference data recovers; "
+                "probes remain pending for retry",
             )
+    else:
+        deadline = time.monotonic() + CONST_SYNTHETICS_PROCESS_BUDGET_SECONDS
+        for row in synthetic_rows:
+            if time.monotonic() >= deadline:
+                log_warn(
+                    logger,
+                    "[WARN] Synthetic processing time budget reached; "
+                    "remaining probes stay pending for a later cycle",
+                )
+                break
+            _last_synthetic_probe_id = row.probe_id
+            try:
+                with synthetic_execution():
+                    run_detectors(
+                        [row], config_dict, synthetic=True, enrichment=enrichment
+                    )
+                complete_probe(row.probe_id)
+                delete_synthetic_flow(row.probe_id)
+            except Exception as exc:
+                # Leave the row pending, but rotate past it on the next cycle.
+                log_warn(
+                    logger,
+                    f"[WARN] Synthetic detection failed for {row.probe_id}: {exc}",
+                )
     log_info(logger, "[INFO] Processing finished.")

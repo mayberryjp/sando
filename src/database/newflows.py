@@ -19,13 +19,16 @@ class SyntheticFlowRow(list):
         self.probe_id = probe_id
 
 
-def get_new_flows(clear=False):
+def get_new_flows(clear=False, *, synthetic_limit=None, synthetic_after=""):
     """
     Retrieve all records from the flows table in the newflows database.
 
     Args:
         clear (bool): If True, delete returned real rows in the same transaction.
             Synthetic rows remain pending until successful pipeline completion.
+        synthetic_limit (int, optional): Maximum pending probes to decode.
+        synthetic_after (str): Resume after this probe ID, wrapping at the end.
+            Real rows are never limited.
 
     Returns:
         list: A list of lists containing all flow records,
@@ -54,13 +57,31 @@ def get_new_flows(clear=False):
             cutoff = (
                 int(time.time()) // 3600 - CONST_SYNTHETICS_RETENTION_HOURS + 1
             ) * 3600
-            cursor.execute(
-                "SELECT probe_id, record FROM synthetic_newflows WHERE sent_hour >= ?",
-                (cutoff,),
+            query = """SELECT probe_id, record FROM synthetic_newflows
+                       WHERE sent_hour >= ? AND probe_id > ?
+                       ORDER BY probe_id"""
+            params = [cutoff, synthetic_after]
+            if synthetic_limit is not None:
+                query += " LIMIT ?"
+                params.append(synthetic_limit)
+            cursor.execute(query, params)
+            pending = cursor.fetchall()
+            remaining = (
+                None if synthetic_limit is None else synthetic_limit - len(pending)
             )
+            if synthetic_after and (remaining is None or remaining > 0):
+                query = """SELECT probe_id, record FROM synthetic_newflows
+                           WHERE sent_hour >= ? AND probe_id <= ?
+                           ORDER BY probe_id"""
+                params = [cutoff, synthetic_after]
+                if remaining is not None:
+                    query += " LIMIT ?"
+                    params.append(remaining)
+                cursor.execute(query, params)
+                pending.extend(cursor.fetchall())
             synthetic_rows = [
                 SyntheticFlowRow(json.loads(record), probe_id)
-                for probe_id, record in cursor.fetchall()
+                for probe_id, record in pending
             ]
             if clear:
                 cursor.execute("DELETE FROM newflows")

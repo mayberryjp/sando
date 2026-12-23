@@ -8,7 +8,11 @@ from src.database.core import (
     run_timed_query,
 )
 from src.utils.locallogging import log_error
-from src.utils.network import decode_ip_number, encode_ip_number, encode_network_range
+from src.utils.network import (
+    decode_network_range,
+    encode_ip_number,
+    encode_network_range,
+)
 
 
 def insert_geolocation(rows):
@@ -88,7 +92,10 @@ def get_all_geolocations():
         db_path: Path to the SQLite database file
 
     Returns:
-        List of tuples containing geolocation records or None if there's an error
+        List of validated records or None on a database error.
+
+    Raises:
+        ValueError: A corrupt row, identifying its table, network key and field.
     """
     logger = logging.getLogger(__name__)
     table_name = "geolocation"
@@ -101,18 +108,15 @@ def get_all_geolocations():
     try:
         cursor = conn.cursor()
         cursor.execute(
-            "SELECT network, start_ip, end_ip, netmask, country_name FROM geolocation"
+            """SELECT network, start_ip, end_ip, netmask, country_name
+               FROM geolocation NOT INDEXED"""
         )
-        results = cursor.fetchall()
         return [
             (
-                network,
-                decode_ip_number(start),
-                decode_ip_number(end),
-                decode_ip_number(mask),
+                *decode_network_range(network, start, end, mask, source=table_name),
                 country,
             )
-            for network, start, end, mask, country in results
+            for network, start, end, mask, country in cursor
         ]
     except sqlite3.Error as e:
         log_error(logger, f"[ERROR] Error retrieving geolocation records: {e}")
