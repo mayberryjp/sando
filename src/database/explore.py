@@ -6,11 +6,7 @@ import uuid
 from contextlib import closing
 
 from src.const import CONST_CREATE_EXPLORE_SQL, CONST_EXPLORE_DB
-from src.database.core import (
-    connect_to_db,
-    delete_all_records,
-    disconnect_from_db,
-)
+from src.database.core import connect_to_db, delete_all_records, disconnect_from_db
 from src.database.dnsqueries import get_ip_to_domain_mapping
 from src.utils.locallogging import log_error, log_info
 from src.utils.network import decode_ip_number, ip_to_int

@@ -1452,8 +1452,7 @@ class FlowCollectorTests(unittest.TestCase):
                    (src_ip, dst_ip, src_port, dst_port, protocol, tags,
                     packets, bytes, times_seen)
                    VALUES ('192.0.2.1', '198.51.100.1', ?, 443, 6, ?, 1, 10, 1)""",
-                [(50000 + i, f"{i:04d}") for i in range(1000)]
-                + [(None, "zzzz")],
+                [(50000 + i, f"{i:04d}") for i in range(1000)] + [(None, "zzzz")],
             )
         with patch("src.database.explore.log_error") as error:
             self.assertFalse(bulk_populate_master_flow_view())
