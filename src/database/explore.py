@@ -1,11 +1,13 @@
 import bisect
 import ipaddress
 import logging
+import time
+import uuid
+from contextlib import closing
 
 from src.const import CONST_CREATE_EXPLORE_SQL, CONST_EXPLORE_DB
 from src.database.core import (
     connect_to_db,
-    create_table,
     delete_all_records,
     disconnect_from_db,
 )
@@ -16,72 +18,56 @@ from src.utils.network import decode_ip_number, ip_to_int
 
 def bulk_populate_master_flow_view():
     """
-    Extract all data from allflows, dnskeyvalue, geolocation, and ipasn,
-    join in Python memory, and bulk insert into master_flow_view in CONST_EXPLORE_DB.
-    The 'concat' column is the '_' concatenation of all other columns for each row.
+    Aggregate flows before enrichment and atomically replace the Explore snapshot.
     """
     logger = logging.getLogger(__name__)
-    try:
-        log_info(logger, "[INFO] Loading allflows...")
-        src_conn = connect_to_db("allflows")
-        src_cursor = src_conn.cursor()
-        src_cursor.execute(
-            "SELECT rowid, src_ip, dst_ip, src_port, dst_port, protocol, tags, flow_start, last_seen, packets, bytes, times_seen FROM allflows"
-        )
-        allflows_rows = src_cursor.fetchall()
-        disconnect_from_db(src_conn)
-        log_info(logger, f"[INFO] Loaded {len(allflows_rows)} flows.")
+    started = time.monotonic()
+    staging_table = f"explore_staging_{uuid.uuid4().hex}"
+    staging_created = False
 
+    def open_db(table):
+        conn = connect_to_db(table)
+        if conn is None:
+            raise ConnectionError(f"Unable to connect to {table} database")
+        return conn
+
+    try:
         log_info(logger, "[INFO] Loading dnskeyvalue...")
-        tgt_conn = connect_to_db("dnskeyvalue")
-        tgt_cursor = tgt_conn.cursor()
-        tgt_cursor.execute("SELECT ip, domain FROM dnskeyvalue")
-        dnskeyvalue = dict(tgt_cursor.fetchall())
-        disconnect_from_db(tgt_conn)
+        with closing(open_db("dnskeyvalue")) as conn:
+            dnskeyvalue = dict(conn.execute("SELECT ip, domain FROM dnskeyvalue"))
 
         log_info(logger, "[INFO] Loading geolocation...")
-        src_conn = connect_to_db("geolocation")
-        src_cursor = src_conn.cursor()
-        src_cursor.execute(
-            "SELECT network, start_ip, end_ip, country_name FROM geolocation"
-        )
-        geolocation_rows = src_cursor.fetchall()
         geolocations = {4: [], 6: []}
-        for network, start_ip, end_ip, country in geolocation_rows:
-            geolocations[ipaddress.ip_network(network, strict=False).version].append(
-                (decode_ip_number(start_ip), decode_ip_number(end_ip), country)
-            )
-        disconnect_from_db(src_conn)
-
-        # Prepare sorted lists for geolocation and ipasn
-        geolocations_sorted = {
-            version: sorted(ranges, key=lambda x: x[0])
-            for version, ranges in geolocations.items()
-        }
+        with closing(open_db("geolocation")) as conn:
+            for network, start_ip, end_ip, country in conn.execute(
+                "SELECT network, start_ip, end_ip, country_name FROM geolocation"
+            ):
+                geolocations[
+                    ipaddress.ip_network(network, strict=False).version
+                ].append(
+                    (decode_ip_number(start_ip), decode_ip_number(end_ip), country)
+                )
+        for ranges in geolocations.values():
+            ranges.sort(key=lambda x: x[0])
         geo_starts = {
             version: [start for start, end, country in ranges]
-            for version, ranges in geolocations_sorted.items()
+            for version, ranges in geolocations.items()
         }
 
         log_info(logger, "[INFO] Loading ipasn...")
-        src_conn = connect_to_db("ipasn")
-        src_cursor = src_conn.cursor()
-        src_cursor.execute("SELECT network, start_ip, end_ip, asn, isp_name FROM ipasn")
-        ipasn_rows = src_cursor.fetchall()
         ipasns = {4: [], 6: []}
-        for network, start_ip, end_ip, asn, isp in ipasn_rows:
-            ipasns[ipaddress.ip_network(network, strict=False).version].append(
-                (decode_ip_number(start_ip), decode_ip_number(end_ip), asn, isp)
-            )
-        disconnect_from_db(src_conn)
-
-        ipasns_sorted = {
-            version: sorted(ranges, key=lambda x: x[0])
-            for version, ranges in ipasns.items()
-        }
+        with closing(open_db("ipasn")) as conn:
+            for network, start_ip, end_ip, asn, isp in conn.execute(
+                "SELECT network, start_ip, end_ip, asn, isp_name FROM ipasn"
+            ):
+                ipasns[ipaddress.ip_network(network, strict=False).version].append(
+                    (decode_ip_number(start_ip), decode_ip_number(end_ip), asn, isp)
+                )
+        for ranges in ipasns.values():
+            ranges.sort(key=lambda x: x[0])
         ipasn_starts = {
             version: [start for start, end, asn, isp in ranges]
-            for version, ranges in ipasns_sorted.items()
+            for version, ranges in ipasns.items()
         }
 
         def lookup_geo(ip):
@@ -89,7 +75,7 @@ def bulk_populate_master_flow_view():
             ip_int = int(address)
             idx = bisect.bisect_right(geo_starts[address.version], ip_int) - 1
             if idx >= 0:
-                start, end, country = geolocations_sorted[address.version][idx]
+                start, end, country = geolocations[address.version][idx]
                 if start <= ip_int <= end:
                     return country
             return None
@@ -99,210 +85,215 @@ def bulk_populate_master_flow_view():
             ip_int = int(address)
             idx = bisect.bisect_right(ipasn_starts[address.version], ip_int) - 1
             if idx >= 0:
-                start, end, asn, isp = ipasns_sorted[address.version][idx]
+                start, end, asn, isp = ipasns[address.version][idx]
                 if start <= ip_int <= end:
                     return asn, isp
             return None, None
 
-        log_info(logger, "[INFO] Joining data in memory and preparing for insert...")
-        aggregated = {}
-        # Load localhosts DNS hostnames
-        tgt_conn = connect_to_db("localhosts")
-        tgt_cursor = tgt_conn.cursor()
-        tgt_cursor.execute(
-            "SELECT ip_address, local_description, dns_hostname FROM localhosts"
-        )
-        localhosts = {
-            ip: {
-                "description": desc or "",
-                "dns": dns or "",
-            }
-            for ip, desc, dns in tgt_cursor.fetchall()
-        }
-        disconnect_from_db(tgt_conn)
-
-        for idx, row in enumerate(allflows_rows, 1):
-            (
-                flow_id,
-                src_ip,
-                dst_ip,
-                src_port,
-                dst_port,
-                protocol,
-                tags,
-                flow_start,
-                last_seen,
-                packets,
-                bytes_,
-                times_seen,
-            ) = row
-
-            # Skip rows where src_port <= dst_port (pre-filter)
-            if src_port <= dst_port:
-                continue
-
-            # Numeric enrichment/index columns are IPv4-only; IPv6 stays in text columns.
-            src_ip_int = ip_to_int(src_ip, ip_version=4)
-            dst_ip_int = ip_to_int(dst_ip, ip_version=4)
-            src_dns = dnskeyvalue.get(src_ip) or localhosts.get(src_ip, {}).get(
-                "dns", ""
-            )
-            dst_dns = dnskeyvalue.get(dst_ip) or localhosts.get(dst_ip, {}).get(
-                "dns", ""
-            )
-            src_country = lookup_geo(src_ip) if ip_to_int(src_ip) is not None else None
-            dst_country = lookup_geo(dst_ip) if ip_to_int(dst_ip) is not None else None
-            src_asn, src_isp = (
-                lookup_ipasn(src_ip) if ip_to_int(src_ip) is not None else (None, None)
-            )
-            dst_asn, dst_isp = (
-                lookup_ipasn(dst_ip) if ip_to_int(dst_ip) is not None else (None, None)
-            )
-            src_sandoname = localhosts.get(src_ip, {}).get("description", "")
-            dst_sandoname = localhosts.get(dst_ip, {}).get("description", "")
-
-            # Aggregate by group key
-            group_key = (
-                src_ip,
-                dst_ip,
-                src_ip_int,
-                dst_ip_int,
-                dst_port,
-                protocol,
-                tags,
-                src_dns,
-                dst_dns,
-                src_country,
-                dst_country,
-                src_asn,
-                dst_asn,
-                src_isp,
-                dst_isp,
-                src_sandoname,
-                dst_sandoname,
-            )
-            if group_key in aggregated:
-                agg = aggregated[group_key]
-                agg[0] += packets
-                agg[1] += bytes_
-                agg[2] += times_seen
-                agg[3] += 1
-                if last_seen and (agg[4] is None or last_seen > agg[4]):
-                    agg[4] = last_seen
-            else:
-                aggregated[group_key] = [packets, bytes_, times_seen, 1, last_seen]
-
-        # Build final rows with concat
-        log_info(
-            logger,
-            f"[INFO] Aggregated {len(allflows_rows)} raw flows into {len(aggregated)} summary rows.",
-        )
-        master_rows = []
-        for group_key, agg in aggregated.items():
-            (
-                src_ip,
-                dst_ip,
-                src_ip_int,
-                dst_ip_int,
-                dst_port,
-                protocol,
-                tags,
-                src_dns,
-                dst_dns,
-                src_country,
-                dst_country,
-                src_asn,
-                dst_asn,
-                src_isp,
-                dst_isp,
-                src_sandoname,
-                dst_sandoname,
-            ) = group_key
-            sum_packets, sum_bytes, sum_times_seen, row_count, max_last_seen = agg
-            concat_values = [str(v) for v in group_key] + [
-                str(sum_packets),
-                str(sum_bytes),
-                str(sum_times_seen),
-                str(max_last_seen),
-            ]
-            concat = "_".join(concat_values)
-            master_rows.append(
-                (
-                    src_ip,
-                    dst_ip,
-                    src_ip_int,
-                    dst_ip_int,
-                    dst_port,
-                    protocol,
-                    tags,
-                    max_last_seen,
-                    sum_packets,
-                    sum_bytes,
-                    sum_times_seen,
-                    row_count,
-                    src_dns,
-                    dst_dns,
-                    src_country,
-                    dst_country,
-                    src_asn,
-                    dst_asn,
-                    src_isp,
-                    dst_isp,
-                    src_sandoname,
-                    dst_sandoname,
-                    concat,
+        with closing(open_db("localhosts")) as conn:
+            localhosts = {
+                ip: {"description": desc or "", "dns": dns or ""}
+                for ip, desc, dns in conn.execute(
+                    "SELECT ip_address, local_description, dns_hostname FROM localhosts"
                 )
-            )
-        # if idx % progress_step == 0 or idx == total_flows:
-        # log_info(logger, f"[PROGRESS] Joined {idx}/{total_flows} flows in memory...")
+            }
 
-        # Drop and recreate explore table to ensure schema is up to date
-        tgt_conn = connect_to_db("explore")
-        tgt_conn.execute("DROP TABLE IF EXISTS explore")
-        disconnect_from_db(tgt_conn)
-        create_table(CONST_CREATE_EXPLORE_SQL, "explore")
-
-        log_info(
-            logger,
-            f"[INFO] Inserting {len(master_rows)} summary rows into explore in {CONST_EXPLORE_DB}...",
-        )
-
-        # Batch insert with progress counter
-        batch_size = 1000
-        total = len(master_rows)
-
-        tgt_conn = connect_to_db("explore")
-        tgt_cursor = tgt_conn.cursor()
-
-        for i in range(0, total, batch_size):
-            batch = master_rows[i : i + batch_size]
-            tgt_cursor.executemany(
-                """
-                INSERT INTO explore (
+        schema = [
+            statement.strip()
+            for statement in CONST_CREATE_EXPLORE_SQL.split(";")
+            if statement.strip()
+        ]
+        staging_schema = schema[0].replace("explore (", f"{staging_table} (", 1)
+        with closing(open_db("explore")) as target:
+            target.execute(staging_schema)
+            target.commit()
+            staging_created = True
+            insert_sql = f"""
+                INSERT INTO {staging_table} (
                     src_ip, dst_ip, src_ip_int, dst_ip_int, dst_port, protocol, tags,
                     max_last_seen, sum_packets, sum_bytes, sum_times_seen, row_count,
                     src_dns, dst_dns, src_country, dst_country,
                     src_asn, dst_asn, src_isp, dst_isp,
                     src_sandoname, dst_sandoname, concat
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-                batch,
-            )
-            tgt_conn.commit()
+            """
+            log_info(logger, "[INFO] Aggregating allflows for Explore...")
+            with closing(open_db("allflows")) as source:
+                # The first timestamp matters when a group contains only NULL/empty values.
+                rows = source.execute(
+                    """
+                    WITH grouped AS (
+                        SELECT src_ip, dst_ip, dst_port, protocol, tags,
+                               SUM(packets) AS packets, SUM(bytes) AS bytes,
+                               SUM(times_seen) AS times_seen, COUNT(*) AS row_count,
+                               COUNT(packets) AS packet_count, COUNT(bytes) AS byte_count,
+                               COUNT(times_seen) AS seen_count,
+                               MAX(NULLIF(last_seen, '')) AS max_seen,
+                               MIN(rowid) AS first_id,
+                               (src_port IS NULL OR dst_port IS NULL) AS invalid_port
+                        FROM allflows
+                        WHERE src_port > dst_port OR src_port IS NULL OR dst_port IS NULL
+                        GROUP BY src_ip, dst_ip, dst_port, protocol, tags, invalid_port
+                    )
+                    SELECT g.src_ip, g.dst_ip, g.dst_port, g.protocol, g.tags,
+                           g.packets, g.bytes, g.times_seen, g.row_count,
+                           COALESCE(g.max_seen, first.last_seen),
+                           g.packet_count, g.byte_count, g.seen_count, g.invalid_port
+                    FROM grouped AS g
+                    JOIN allflows AS first ON first.rowid = g.first_id
+                    """
+                )
+                batch = []
+                total = 0
+                flow_count = 0
+                for row in rows:
+                    (
+                        src_ip,
+                        dst_ip,
+                        dst_port,
+                        protocol,
+                        tags,
+                        sum_packets,
+                        sum_bytes,
+                        sum_times_seen,
+                        row_count,
+                        max_last_seen,
+                        packet_count,
+                        byte_count,
+                        seen_count,
+                        invalid_port,
+                    ) = row
+                    if invalid_port:
+                        raise ValueError("Flow has a NULL source or destination port")
+                    if (
+                        row_count > 1
+                        and min(packet_count, byte_count, seen_count) < row_count
+                    ):
+                        raise ValueError("Cannot aggregate flows with NULL counters")
 
-        disconnect_from_db(tgt_conn)
-        tgt_conn = None
+                    src_ip_int = ip_to_int(src_ip, ip_version=4)
+                    dst_ip_int = ip_to_int(dst_ip, ip_version=4)
+                    src_dns = dnskeyvalue.get(src_ip) or localhosts.get(src_ip, {}).get(
+                        "dns", ""
+                    )
+                    dst_dns = dnskeyvalue.get(dst_ip) or localhosts.get(dst_ip, {}).get(
+                        "dns", ""
+                    )
+                    src_country = (
+                        lookup_geo(src_ip) if ip_to_int(src_ip) is not None else None
+                    )
+                    dst_country = (
+                        lookup_geo(dst_ip) if ip_to_int(dst_ip) is not None else None
+                    )
+                    src_asn, src_isp = (
+                        lookup_ipasn(src_ip)
+                        if ip_to_int(src_ip) is not None
+                        else (None, None)
+                    )
+                    dst_asn, dst_isp = (
+                        lookup_ipasn(dst_ip)
+                        if ip_to_int(dst_ip) is not None
+                        else (None, None)
+                    )
+                    src_sandoname = localhosts.get(src_ip, {}).get("description", "")
+                    dst_sandoname = localhosts.get(dst_ip, {}).get("description", "")
+                    group_key = (
+                        src_ip,
+                        dst_ip,
+                        src_ip_int,
+                        dst_ip_int,
+                        dst_port,
+                        protocol,
+                        tags,
+                        src_dns,
+                        dst_dns,
+                        src_country,
+                        dst_country,
+                        src_asn,
+                        dst_asn,
+                        src_isp,
+                        dst_isp,
+                        src_sandoname,
+                        dst_sandoname,
+                    )
+                    concat = "_".join(
+                        str(value)
+                        for value in (
+                            *group_key,
+                            sum_packets,
+                            sum_bytes,
+                            sum_times_seen,
+                            max_last_seen,
+                        )
+                    )
+                    batch.append(
+                        (
+                            src_ip,
+                            dst_ip,
+                            src_ip_int,
+                            dst_ip_int,
+                            dst_port,
+                            protocol,
+                            tags,
+                            max_last_seen,
+                            sum_packets,
+                            sum_bytes,
+                            sum_times_seen,
+                            row_count,
+                            src_dns,
+                            dst_dns,
+                            src_country,
+                            dst_country,
+                            src_asn,
+                            dst_asn,
+                            src_isp,
+                            dst_isp,
+                            src_sandoname,
+                            dst_sandoname,
+                            concat,
+                        )
+                    )
+                    total += 1
+                    flow_count += row_count
+                    if len(batch) == 1000:
+                        target.executemany(insert_sql, batch)
+                        target.commit()
+                        batch.clear()
+                if batch:
+                    target.executemany(insert_sql, batch)
+                    target.commit()
+
+            log_info(
+                logger,
+                f"[INFO] Aggregated {flow_count} eligible flows into {total} summary rows.",
+            )
+            # Keep the old snapshot visible until the replacement and its indexes are ready.
+            with target:
+                target.execute("BEGIN")
+                target.execute("DROP TABLE IF EXISTS explore")
+                target.execute(f"ALTER TABLE {staging_table} RENAME TO explore")
+                for statement in schema[1:]:
+                    target.execute(statement)
+            staging_created = False
+        elapsed = time.monotonic() - started
         log_info(
             logger,
-            f"[INFO] Inserted {total} summary records into explore in {CONST_EXPLORE_DB}.",
+            f"[INFO] Inserted {total} summary records into explore in {CONST_EXPLORE_DB} "
+            f"in {elapsed:.2f} seconds.",
         )
+        return True
     except Exception as e:
         log_error(logger, f"[ERROR] Failed to bulk populate master_flow_view: {e}")
+        return False
     finally:
-        for c in ("src_conn", "tgt_conn"):
-            obj = locals().get(c)
-            if obj:
-                disconnect_from_db(obj)
+        if staging_created:
+            try:
+                with closing(open_db("explore")) as conn, conn:
+                    conn.execute(f"DROP TABLE IF EXISTS {staging_table}")
+            except Exception as e:
+                log_error(
+                    logger, f"[ERROR] Failed to remove Explore staging table: {e}"
+                )
 
 
 def create_dns_key_value():

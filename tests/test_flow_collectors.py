@@ -1311,6 +1311,164 @@ class FlowCollectorTests(unittest.TestCase):
         self.assertTrue(statuses[0].startswith("200"))
         self.assertIn("2001:db8::10", body.decode())
 
+    def test_explore_aggregates_before_enrichment_and_preserves_results(self):
+        with closing(sqlite3.connect(self.mapping["allflows"])) as conn, conn:
+            conn.executemany(
+                """
+                INSERT INTO allflows
+                    (src_ip, dst_ip, src_port, dst_port, protocol, tags,
+                     last_seen, packets, bytes, times_seen)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    ("192.0.2.1", "198.51.100.1", 50000, 443, 6, "web", "", 2, 20, 1),
+                    (
+                        "192.0.2.1",
+                        "198.51.100.1",
+                        50001,
+                        443,
+                        6,
+                        "web",
+                        "2026-01-02",
+                        3,
+                        30,
+                        2,
+                    ),
+                    (
+                        "192.0.2.1",
+                        "198.51.100.1",
+                        443,
+                        443,
+                        6,
+                        "web",
+                        "2026-01-03",
+                        99,
+                        99,
+                        99,
+                    ),
+                    ("192.0.2.1", "198.51.100.1", 50002, 443, 6, "empty", "", 1, 10, 1),
+                    (
+                        "192.0.2.1",
+                        "198.51.100.1",
+                        50003,
+                        443,
+                        6,
+                        "empty",
+                        None,
+                        1,
+                        10,
+                        1,
+                    ),
+                    (
+                        "192.0.2.1",
+                        "198.51.100.1",
+                        50004,
+                        443,
+                        6,
+                        "null",
+                        None,
+                        1,
+                        10,
+                        1,
+                    ),
+                    ("192.0.2.1", "198.51.100.1", 50005, 443, 6, "null", "", 1, 10, 1),
+                ],
+            )
+        with closing(sqlite3.connect(self.mapping["localhosts"])) as conn, conn:
+            conn.execute(
+                "INSERT INTO localhosts (ip_address, local_description, dns_hostname) VALUES (?, ?, ?)",
+                ("192.0.2.1", "Device", "local.example"),
+            )
+        with closing(sqlite3.connect(self.mapping["dnskeyvalue"])) as conn, conn:
+            conn.execute(
+                "INSERT INTO dnskeyvalue (ip, domain) VALUES (?, ?)",
+                ("192.0.2.1", "mapped.example"),
+            )
+
+        self.assertTrue(bulk_populate_master_flow_view())
+        rows = self.query(
+            "explore",
+            """SELECT tags, max_last_seen, sum_packets, sum_bytes, sum_times_seen,
+                      row_count, src_dns, src_sandoname, concat
+               FROM explore ORDER BY tags""",
+        )
+        self.assertEqual(
+            [row[:8] for row in rows],
+            [
+                ("empty", "", 2, 20, 2, 2, "mapped.example", "Device"),
+                ("null", None, 2, 20, 2, 2, "mapped.example", "Device"),
+                ("web", "2026-01-02", 5, 50, 3, 2, "mapped.example", "Device"),
+            ],
+        )
+        self.assertEqual(
+            rows[2][8],
+            "192.0.2.1_198.51.100.1_3221225985_3325256705_443_6_web_"
+            "mapped.example__None_None_None_None_None_None_Device__5_50_3_2026-01-02",
+        )
+        indexes = self.query(
+            "explore",
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'explore'",
+        )
+        self.assertEqual(len(indexes), 7)
+
+    def test_explore_failed_swap_keeps_previous_snapshot(self):
+        with closing(sqlite3.connect(self.mapping["explore"])) as conn, conn:
+            conn.execute("INSERT INTO explore (src_ip) VALUES ('old snapshot')")
+        bad_schema = const.CONST_CREATE_EXPLORE_SQL + (
+            "CREATE INDEX broken_explore_index ON explore (missing_column);"
+        )
+        with patch("src.database.explore.CONST_CREATE_EXPLORE_SQL", bad_schema), patch(
+            "src.database.explore.log_error"
+        ) as error:
+            self.assertFalse(bulk_populate_master_flow_view())
+
+        error.assert_called_once()
+        self.assertEqual(
+            self.query("explore", "SELECT src_ip FROM explore"), [("old snapshot",)]
+        )
+        self.assertEqual(
+            self.query(
+                "explore",
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'explore_staging_%'",
+            ),
+            [],
+        )
+        self.assertEqual(
+            len(
+                self.query(
+                    "explore",
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'explore'",
+                )
+            ),
+            7,
+        )
+
+    def test_explore_bad_flow_after_staged_batch_keeps_previous_snapshot(self):
+        with closing(sqlite3.connect(self.mapping["explore"])) as conn, conn:
+            conn.execute("INSERT INTO explore (src_ip) VALUES ('old snapshot')")
+        with closing(sqlite3.connect(self.mapping["allflows"])) as conn, conn:
+            conn.executemany(
+                """INSERT INTO allflows
+                   (src_ip, dst_ip, src_port, dst_port, protocol, tags,
+                    packets, bytes, times_seen)
+                   VALUES ('192.0.2.1', '198.51.100.1', ?, 443, 6, ?, 1, 10, 1)""",
+                [(50000 + i, f"{i:04d}") for i in range(1000)]
+                + [(None, "zzzz")],
+            )
+        with patch("src.database.explore.log_error") as error:
+            self.assertFalse(bulk_populate_master_flow_view())
+        self.assertIn("NULL source or destination port", error.call_args.args[1])
+        self.assertEqual(
+            self.query("explore", "SELECT src_ip FROM explore"), [("old snapshot",)]
+        )
+        self.assertEqual(
+            self.query(
+                "explore",
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'explore_staging_%'",
+            ),
+            [],
+        )
+
     def test_ipv4_broadcast_tags_preserve_point_to_point_and_host_routes(self):
         for collector in ("netflow", "ipfix"):
             for cidr, source, destination, broadcast in (

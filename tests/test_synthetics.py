@@ -744,7 +744,9 @@ class SyntheticTests(unittest.TestCase):
             "src.utils.detections.detect_reputation_flows"
         ) as reputation_detector, patch(
             "src.utils.detections.detect_custom_tag"
-        ) as custom, patch("src.utils.detections.log_warn") as warning, patch(
+        ) as custom, patch(
+            "src.utils.detections.log_warn"
+        ) as warning, patch(
             "src.utils.detections.log_error"
         ) as error:
             process_data()
@@ -856,7 +858,9 @@ class SyntheticTests(unittest.TestCase):
             "src.utils.detections.time.monotonic", side_effect=[0, 0, 30]
         ), patch("src.utils.detections._last_synthetic_probe_id", ""), patch(
             "src.utils.detections.run_detectors"
-        ) as runner, patch("src.utils.detections.log_warn") as warning:
+        ) as runner, patch(
+            "src.utils.detections.log_warn"
+        ) as warning:
             process_data()
             self.assertEqual(runner.call_count, 2, "One real batch and one probe")
             self.assertTrue(runner.call_args.kwargs["synthetic"])

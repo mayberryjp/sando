@@ -940,7 +940,7 @@ The backend also removes `dbperformance` records older than 180 days at startup.
 | `TorNodesUrl` | `https://www.dan.me.uk/torlist/?full` | Tor node list URL. |
 | `ImportAsnDatabase` | `1` | Import IP-to-ASN data. |
 | `ImportServicesList` | `1` | Import network service/port metadata. |
-| `IntegrationFetchInterval` | `86400` | Integration fetch interval in seconds. |
+| `IntegrationFetchInterval` | `86400` | Sleep in seconds between integration fetch cycles, including Explore rebuilds. Read when fetch starts. |
 
 ### Discovery and DNS history
 
@@ -1030,6 +1030,12 @@ These settings are disabled by default. Review what each option sends before ena
 ![Alert Listing](assets/{821572B7-8FAC-4FC2-945C-3818026092DE}.png)
 
 ### Flow Explorer
+
+The fetch process rebuilds Explore at startup and once per integration fetch cycle.
+Flows are aggregated in SQLite before enrichment; the previous Explore snapshot stays
+available until the replacement and its indexes are ready. Rebuilds require temporary
+disk space for SQLite aggregation and the replacement table. An abruptly terminated
+rebuild can leave an `explore_staging_...` table in the Explore database.
 
 ![Flow Explorer](assets/{E80E5B2B-336D-4098-9203-3E89D35667BB}.png)
 

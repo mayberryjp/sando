@@ -98,10 +98,14 @@ class ReferenceFetchTests(unittest.TestCase):
                 "delete_old_traffic_stats",
                 "delete_aged_dbperformance",
                 "create_dns_key_value",
-                "bulk_populate_master_flow_view",
                 "check_and_insert_new_release_action",
             ):
                 stack.enter_context(patch.object(fetch, name))
+            stack.enter_context(
+                patch.object(
+                    fetch, "bulk_populate_master_flow_view", return_value=False
+                )
+            )
             for name in (
                 "create_asn_database",
                 "update_tor_nodes",
@@ -114,7 +118,7 @@ class ReferenceFetchTests(unittest.TestCase):
             warn = stack.enter_context(patch.object(fetch, "log_warn"))
             with self.assertRaises(StopFetch):
                 fetch.main()
-        self.assertEqual(warn.call_count, 5)
+        self.assertEqual(warn.call_count, 6)
         messages = [entry.args[1] for entry in info.call_args_list]
         for dataset in (
             "IP2ASN",
@@ -122,6 +126,7 @@ class ReferenceFetchTests(unittest.TestCase):
             "Reputation list",
             "Services list",
             "Geolocation",
+            "Populating Explore Master Flow Table",
         ):
             self.assertFalse(
                 any(

@@ -205,8 +205,10 @@ def main():
         log_info(logger, "[INFO] DNS Key Value Pairs creation finished.")
 
         log_info(logger, "[INFO] Populating Explore Master Flow Table..")
-        bulk_populate_master_flow_view()
-        log_info(logger, "[INFO] Populating Explore Master Flow Table finished.")
+        if bulk_populate_master_flow_view():
+            log_info(logger, "[INFO] Populating Explore Master Flow Table finished.")
+        else:
+            log_warn(logger, "[WARN] Populating Explore Master Flow Table failed.")
 
         log_info(logger, "[INFO] Checking for new releases..")
         check_and_insert_new_release_action()
