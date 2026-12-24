@@ -660,6 +660,19 @@ Common symptoms:
 
 Issues and feature requests can be submitted on GitHub.
 
+### Conditional localhost polling
+
+`GET /api/localhosts` returns an `ETag` for the complete JSON response. Save
+the quoted value and send it in `If-None-Match` on later requests. An unchanged
+response returns HTTP 304 with no body; keep the cached list. A changed response
+returns HTTP 200 with the full list and a new ETag. If no cached list is
+available, make an unconditional request. Scope the cache to the backend.
+
+The validator covers all returned fields, including network details derived
+from configuration. Activity updates can therefore change it frequently. Sando
+still loads and serializes the list to compute the validator; the saving is in
+network transfer, not database or serialization work.
+
 ### Conditional ignore-list polling
 
 `GET /api/ignorelist` returns HTTP 200 with the existing JSON array (including

@@ -12,6 +12,7 @@ from src.database.alerts import delete_ignorelisted_alerts
 from src.database.allflows import apply_ignorelist_entry
 from src.database.configuration import get_local_network_cidrs
 from src.database.core import connect_to_db, disconnect_from_db
+from src.utils.http import etag_matches
 from src.utils.locallogging import log_error, log_info, log_warn
 
 _STALE_IGNORELIST_CTE = """
@@ -117,13 +118,7 @@ def get_ignorelist_snapshot(if_none_match=None):
         if revision is None:
             raise sqlite3.DatabaseError("Ignorelist revision is missing")
         etag = f'"ignorelist-{revision[0]}"'
-        if if_none_match is not None and (
-            if_none_match.strip() == "*"
-            or any(
-                candidate.strip() in (etag, "W/" + etag)
-                for candidate in if_none_match.split(",")
-            )
-        ):
+        if etag_matches(if_none_match, etag):
             return etag, None
 
         entries = conn.execute(

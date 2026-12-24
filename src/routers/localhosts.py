@@ -1,3 +1,4 @@
+import hashlib
 import ipaddress
 import json
 import logging
@@ -18,6 +19,7 @@ from src.database.localhosts import (
     update_localhost_domain_name,
     update_localhost_ip6_address,
 )
+from src.utils.http import etag_matches
 from src.utils.locallogging import log_error, log_info, log_warn
 
 app = Bottle()
@@ -158,16 +160,19 @@ def setup_localhosts_routes(app):
 
             if not localhosts_data:
                 log_warn(logger, "[WARN] No local hosts found in the database")
-                # Return empty array rather than error
-                response.content_type = "application/json"
-                return json.dumps([])
-
+                localhosts_data = []
+            body = json.dumps(localhosts_data, indent=2)
+            etag = f'"localhosts-{hashlib.sha256(body.encode("utf-8")).hexdigest()}"'
+            response.set_header("ETag", etag)
+            if etag_matches(request.headers.get("If-None-Match"), etag):
+                response.status = 304
+                return ""
             response.content_type = "application/json"
             log_info(
                 logger,
                 f"[INFO] Fetched {len(localhosts_data)} local hosts successfully",
             )
-            return json.dumps(localhosts_data, indent=2)
+            return body
 
         except Exception as e:
             log_error(logger, f"[ERROR] Failed to fetch local hosts: {e}")

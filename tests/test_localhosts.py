@@ -7,7 +7,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from bottle import Bottle
+from bottle import Bottle, HeaderDict
 
 from src.const import CONST_CREATE_LOCALHOSTS_SQL
 from src.database import common, localhosts
@@ -327,6 +327,96 @@ class DockerHostTests(LocalhostsTestCase):
 
     def update(self, payload, ip="192.0.2.40"):
         return self.request("PUT", f"/api/localhosts/{ip}", payload)
+
+    def request_host_list(self, etag=None, app=None, method="GET"):
+        environ = {
+            "REQUEST_METHOD": method,
+            "PATH_INFO": "/api/localhosts",
+            "QUERY_STRING": "",
+            "SERVER_NAME": "localhost",
+            "SERVER_PORT": "80",
+            "SERVER_PROTOCOL": "HTTP/1.1",
+            "wsgi.url_scheme": "http",
+            "wsgi.input": BytesIO(),
+            "wsgi.errors": StringIO(),
+        }
+        if etag is not None:
+            environ["HTTP_IF_NONE_MATCH"] = etag
+        result = []
+        body = b"".join(
+            (app or self.app)(
+                environ,
+                lambda status, headers, exc_info=None: result.append(
+                    (int(status.split()[0]), HeaderDict(headers))
+                ),
+            )
+        )
+        return result[0][0], result[0][1], body
+
+    def test_conditional_host_list_tracks_host_and_network_changes(self):
+        status, headers, body = self.request_host_list()
+        self.assertEqual(status, 200)
+        self.assertEqual(len(json.loads(body)), 4)
+        etag = headers["ETag"]
+        for validator in (etag, "W/" + etag, f'"old", W/{etag}', "*"):
+            with self.subTest(validator=validator):
+                status, headers, body = self.request_host_list(validator)
+                self.assertEqual((status, headers["ETag"], body), (304, etag, b""))
+
+        self.conn.execute(
+            "UPDATE localhosts SET total_bytes_src = 42 WHERE ip_address = ?",
+            ("192.0.2.10",),
+        )
+        self.conn.commit()
+        status, headers, body = self.request_host_list(etag)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(headers["ETag"], etag)
+        hosts = {host["ip_address"]: host for host in json.loads(body)}
+        self.assertEqual(hosts["192.0.2.10"]["total_bytes_src"], 42)
+
+        etag = headers["ETag"]
+        self.config.return_value = {
+            "LocalNetworks": json.dumps(
+                [{"cidr": "192.0.2.0/24", "firewall_interface_name": "LAN"}]
+            )
+        }
+        status, headers, body = self.request_host_list(etag)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(headers["ETag"], etag)
+        hosts = {host["ip_address"]: host for host in json.loads(body)}
+        self.assertEqual(hosts["192.0.2.10"]["connected_interface_name"], "lan")
+
+    def test_empty_host_list_and_database_failure(self):
+        etag = self.request_host_list()[1]["ETag"]
+        self.conn.execute("DELETE FROM localhosts")
+        self.conn.commit()
+        status, headers, body = self.request_host_list(etag)
+        self.assertEqual((status, json.loads(body)), (200, []))
+        self.assertNotEqual(headers["ETag"], etag)
+        etag = headers["ETag"]
+        self.assertEqual(self.request_host_list(etag)[0::2], (304, b""))
+        with patch(
+            "src.routers.localhosts.get_localhosts_all",
+            side_effect=sqlite3.OperationalError("database unavailable"),
+        ):
+            status, headers, body = self.request_host_list("*")
+        self.assertEqual(status, 500)
+        self.assertNotIn("ETag", headers)
+        self.assertIn("error", json.loads(body))
+
+    def test_api_cors_allows_conditional_requests(self):
+        from src.processes.api import app
+
+        status, headers, _ = self.request_host_list(app=app, method="OPTIONS")
+        self.assertEqual(status, 200)
+        self.assertIn("If-None-Match", headers["Access-Control-Allow-Headers"])
+        status, headers, _ = self.request_host_list(app=app)
+        self.assertEqual(status, 200)
+        self.assertIn("ETag", headers["Access-Control-Expose-Headers"])
+        etag = headers["ETag"]
+        status, headers, body = self.request_host_list(etag, app=app)
+        self.assertEqual((status, body), (304, b""))
+        self.assertIn("ETag", headers["Access-Control-Expose-Headers"])
 
     def test_assign_ip_to_dhcp_only_host_updates_only_matching_device(self):
         mac = "02:00:0A:00:14:1C"
